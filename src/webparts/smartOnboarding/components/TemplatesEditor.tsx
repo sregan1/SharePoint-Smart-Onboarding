@@ -1,0 +1,267 @@
+import * as React from 'react';
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Dialog,
+  DialogActions,
+  DialogBody,
+  DialogContent,
+  DialogSurface,
+  DialogTitle,
+  Field,
+  Input,
+  MessageBar,
+  MessageBarBody,
+  Select,
+  Spinner,
+  Switch,
+  Text,
+  Textarea,
+  makeStyles,
+  shorthands,
+  tokens,
+} from '@fluentui/react-components';
+import { Add20Regular, ArrowDown20Regular, ArrowUp20Regular, Delete20Regular, Edit20Regular } from '@fluentui/react-icons';
+import { IFormField, ITaskTemplate } from '../models/types';
+import { OnboardingService } from '../services/OnboardingService';
+import { PeoplePicker } from './shared/PeoplePicker';
+
+const useStyles = makeStyles({
+  root: { display: 'flex', flexDirection: 'column', rowGap: tokens.spacingVerticalM },
+  intro: { color: tokens.colorNeutralForeground3 },
+  row: {
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    columnGap: tokens.spacingHorizontalM,
+    rowGap: tokens.spacingVerticalXS,
+    backgroundColor: tokens.colorNeutralBackground1,
+    ...shorthands.padding(tokens.spacingVerticalS, tokens.spacingHorizontalL),
+    ...shorthands.borderRadius(tokens.borderRadiusMedium),
+    boxShadow: tokens.shadow2,
+  },
+  rowMain: { flexGrow: 1, flexBasis: '240px', minWidth: 0 },
+  muted: { color: tokens.colorNeutralForeground3 },
+  rowActions: { display: 'flex', columnGap: '2px' },
+  form: { display: 'flex', flexDirection: 'column', rowGap: tokens.spacingVerticalM },
+  twoCol: { display: 'grid', gridTemplateColumns: '1fr 1fr', columnGap: tokens.spacingHorizontalM },
+  checks: { display: 'flex', flexWrap: 'wrap', columnGap: tokens.spacingHorizontalL },
+});
+
+function describeRule(t: ITaskTemplate, fields: IFormField[]): string {
+  if (!t.conditionField || t.conditionValues.length === 0) return 'Every hire';
+  const f = fields.filter((x) => x.fieldName === t.conditionField)[0];
+  return `${f ? f.label : t.conditionField} is ${t.conditionValues.join(' or ')}`;
+}
+
+function describeDue(days: number): string {
+  if (days === 0) return 'on the start date';
+  return days < 0 ? `${-days} ${days === -1 ? 'day' : 'days'} before start` : `${days} ${days === 1 ? 'day' : 'days'} after start`;
+}
+
+const EMPTY: ITaskTemplate = {
+  title: '',
+  assignedTo: null,
+  assignToManager: false,
+  dueOffsetDays: 0,
+  instructions: '',
+  conditionField: '',
+  conditionValues: [],
+  active: true,
+  sortOrder: 0,
+};
+
+export interface ITemplatesEditorProps {
+  service: OnboardingService;
+}
+
+export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service }) => {
+  const styles = useStyles();
+  const [templates, setTemplates] = React.useState<ITaskTemplate[] | null>(null);
+  const [fields, setFields] = React.useState<IFormField[]>([]);
+  const [error, setError] = React.useState('');
+  const [editing, setEditing] = React.useState<ITaskTemplate | null>(null);
+  const [saving, setSaving] = React.useState(false);
+  const [formError, setFormError] = React.useState('');
+  const [deleting, setDeleting] = React.useState<ITaskTemplate | null>(null);
+
+  const load = React.useCallback(async (): Promise<void> => {
+    try {
+      const [t, f] = await Promise.all([service.getTemplates(true), service.getFormFields(false)]);
+      setTemplates(t);
+      setFields(f);
+      setError('');
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [service]);
+
+  React.useEffect(() => { void load(); }, [load]);
+
+  if (!templates) {
+    return error ? <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar> : <Spinner label="Loading task templates…" />;
+  }
+
+  const ruleFields = fields.filter((f) => f.type === 'Choice' || f.type === 'MultiChoice' || f.type === 'YesNo');
+  const choicesFor = (name: string): string[] => {
+    const f = fields.filter((x) => x.fieldName === name)[0];
+    if (!f) return [];
+    return f.type === 'YesNo' ? ['Yes', 'No'] : f.choices;
+  };
+
+  const startAdd = (): void => {
+    const next = templates.reduce((m, t) => Math.max(m, t.sortOrder), 0) + 10;
+    setFormError('');
+    setEditing({ ...EMPTY, sortOrder: next });
+  };
+
+  const save = async (): Promise<void> => {
+    if (!editing) return;
+    if (!editing.title.trim()) { setFormError('Give the task a title.'); return; }
+    if (!editing.assignedTo && !editing.assignToManager) { setFormError('Choose who the task is assigned to.'); return; }
+    setSaving(true);
+    setFormError('');
+    try {
+      await service.saveTemplate({ ...editing, title: editing.title.trim() });
+      setEditing(null);
+      await load();
+    } catch (e) {
+      setFormError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const move = async (index: number, dir: -1 | 1): Promise<void> => {
+    const other = templates[index + dir];
+    const me = templates[index];
+    if (!other) return;
+    try {
+      // Swap sort orders; if they tie, nudge so the swap still takes effect.
+      const a = me.sortOrder === other.sortOrder ? other.sortOrder + dir : other.sortOrder;
+      await service.saveTemplate({ ...me, sortOrder: a });
+      await service.saveTemplate({ ...other, sortOrder: me.sortOrder });
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const remove = async (t: ITaskTemplate): Promise<void> => {
+    setDeleting(null);
+    try {
+      if (t.id) await service.deleteTemplate(t.id);
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  return (
+    <div className={styles.root}>
+      <Text className={styles.intro}>
+        Each template becomes one task when a hire is submitted.  Add a rule to create a task only for some hires, such as when Department is IT.
+        Changing a template does not change tasks that were already created.
+      </Text>
+      {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
+      <div><Button appearance="primary" icon={<Add20Regular />} onClick={startAdd}>Add task template</Button></div>
+
+      {templates.length === 0 && <Text className={styles.muted}>No templates yet.  Add one to start creating tasks for new hires.</Text>}
+      {templates.map((t, i) => (
+        <div key={t.id} className={styles.row}>
+          <div className={styles.rowMain}>
+            <Text weight="semibold">{t.title}</Text>{' '}
+            {!t.active && <Badge appearance="tint" color="subtle" size="small">Inactive</Badge>}
+            <Text block size={200} className={styles.muted}>
+              {t.assignToManager ? (t.assignedTo ? `Hire's manager (otherwise ${t.assignedTo.title})` : 'Hire\'s manager') : t.assignedTo ? t.assignedTo.title : 'No assignee'}
+              {' · '}{describeDue(t.dueOffsetDays)}{' · '}{describeRule(t, fields)}
+            </Text>
+          </div>
+          <div className={styles.rowActions}>
+            <Button appearance="subtle" size="small" icon={<ArrowUp20Regular />} aria-label={`Move ${t.title} up`} disabled={i === 0} onClick={() => void move(i, -1)} />
+            <Button appearance="subtle" size="small" icon={<ArrowDown20Regular />} aria-label={`Move ${t.title} down`} disabled={i === templates.length - 1} onClick={() => void move(i, 1)} />
+            <Button appearance="subtle" size="small" icon={<Edit20Regular />} aria-label={`Edit ${t.title}`} onClick={() => { setFormError(''); setEditing(t); }} />
+            <Button appearance="subtle" size="small" icon={<Delete20Regular />} aria-label={`Delete ${t.title}`} onClick={() => setDeleting(t)} />
+          </div>
+        </div>
+      ))}
+
+      <Dialog open={!!editing} onOpenChange={(_e, d) => { if (!d.open && !saving) setEditing(null); }}>
+        <DialogSurface>
+          {editing && (
+            <DialogBody>
+              <DialogTitle>{editing.id ? 'Edit task template' : 'New task template'}</DialogTitle>
+              <DialogContent className={styles.form}>
+                {formError && <MessageBar intent="error"><MessageBarBody>{formError}</MessageBarBody></MessageBar>}
+                <Field label="Task title" required>
+                  <Input value={editing.title} onChange={(_e, d) => setEditing({ ...editing, title: d.value })} />
+                </Field>
+                <Field label="Assigned to" hint="A named person who always gets this task.">
+                  <PeoplePicker service={service} value={editing.assignedTo} onChange={(p) => setEditing({ ...editing, assignedTo: p })} />
+                </Field>
+                <Switch
+                  label="Give the task to the hire's manager instead"
+                  checked={editing.assignToManager}
+                  onChange={(_e, d) => setEditing({ ...editing, assignToManager: !!d.checked })}
+                />
+                <div className={styles.twoCol}>
+                  <Field label="Due (days from start date)" hint="Use a negative number for before the start date.">
+                    <Input type="number" value={String(editing.dueOffsetDays)} onChange={(_e, d) => setEditing({ ...editing, dueOffsetDays: d.value === '' || d.value === '-' ? 0 : Math.round(Number(d.value)) })} />
+                  </Field>
+                  <Field label="Only create this task when…">
+                    <Select
+                      value={editing.conditionField}
+                      onChange={(_e, d) => setEditing({ ...editing, conditionField: d.value, conditionValues: [] })}
+                    >
+                      <option value="">Always (every hire)</option>
+                      {ruleFields.map((f) => <option key={f.fieldName} value={f.fieldName}>{f.label} is…</option>)}
+                    </Select>
+                  </Field>
+                </div>
+                {editing.conditionField && (
+                  <Field label="Any of these values">
+                    <div className={styles.checks} role="group">
+                      {choicesFor(editing.conditionField).map((c) => (
+                        <Checkbox
+                          key={c}
+                          label={c}
+                          checked={editing.conditionValues.indexOf(c) >= 0}
+                          onChange={(_e, d) => setEditing({
+                            ...editing,
+                            conditionValues: d.checked ? editing.conditionValues.concat([c]) : editing.conditionValues.filter((x) => x !== c),
+                          })}
+                        />
+                      ))}
+                    </div>
+                  </Field>
+                )}
+                <Field label="Instructions" hint="Shown to the person doing the task.">
+                  <Textarea rows={4} resize="vertical" value={editing.instructions} onChange={(_e, d) => setEditing({ ...editing, instructions: d.value })} />
+                </Field>
+                <Switch label="Active" checked={editing.active} onChange={(_e, d) => setEditing({ ...editing, active: !!d.checked })} />
+              </DialogContent>
+              <DialogActions>
+                <Button appearance="secondary" disabled={saving} onClick={() => setEditing(null)}>Cancel</Button>
+                <Button appearance="primary" disabled={saving} icon={saving ? <Spinner size="tiny" /> : undefined} onClick={() => void save()}>Save</Button>
+              </DialogActions>
+            </DialogBody>
+          )}
+        </DialogSurface>
+      </Dialog>
+
+      <Dialog open={!!deleting} onOpenChange={(_e, d) => { if (!d.open) setDeleting(null); }}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>Delete "{deleting?.title}"?</DialogTitle>
+            <DialogContent>Tasks already created from this template are kept.  To stop using a template without deleting it, mark it inactive instead.</DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setDeleting(null)}>Cancel</Button>
+              <Button appearance="primary" onClick={() => deleting && void remove(deleting)}>Delete</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+    </div>
+  );
+};

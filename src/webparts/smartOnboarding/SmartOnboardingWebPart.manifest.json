@@ -1,0 +1,31 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/spfx/client-side-web-part-manifest.schema.json",
+  "id": "28cca802-5e60-4b07-bad5-f1665bafec09",
+  "alias": "SmartOnboardingWebPart",
+  "componentType": "WebPart",
+  "version": "*",
+  "manifestVersion": 2,
+  "requiresCustomScript": false,
+  "supportedHosts": [
+    "SharePointWebPart"
+  ],
+  "supportsThemeVariants": true,
+  "preconfiguredEntries": [
+    {
+      "groupId": "5c03119e-3074-46fd-976b-c60198311f70",
+      "group": {
+        "default": "Other"
+      },
+      "title": {
+        "default": "Smart Onboarding"
+      },
+      "description": {
+        "default": "New hire intake form and onboarding task tracking"
+      },
+      "iconImageUrl": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iIzYwNWU1YyIgZD0iTTUuNSA3YTIuNSAyLjUgMCAxIDEgNSAwIDIuNSAyLjUgMCAwIDEtNSAwWk04IDNhNCA0IDAgMSAwIDAgOCA0IDQgMCAwIDAgMC04Wm03LjUgNWExLjUgMS41IDAgMSAxIDMgMCAxLjUgMS41IDAgMCAxLTMgMFpNMTcgNWEzIDMgMCAxIDAgMCA2IDMgMyAwIDAgMCAwLTZaTTQuMjUgMTNDMy4wMSAxMyAyIDE0IDIgMTUuMjV2LjI4YTIuMDcgMi4wNyAwIDAgMCAuMDEuMmMuMDIuMTQuMDQuMzIuMS41My4wOS40Mi4yOS45OC42OCAxLjU1QzMuNjEgMTguOTcgNS4xNyAyMCA4IDIwYzEuMzcgMCAyLjQ0LS4yNCAzLjI4LS42MmE2LjQ4IDYuNDggMCAwIDEtLjI3LTEuNTVjLS42NS4zOC0xLjYuNjctMy4wMS42Ny0yLjQyIDAtMy40OS0uODUtMy45OC0xLjU2YTIuOTkgMi45OSAwIDAgMS0uNTItMS40M3YtLjI2YzAtLjQxLjM0LS43NS43NS0uNzVoNy40OGMuMjUtLjQ4LjU2LS45Mi45MS0xLjMyYTIuMjQgMi4yNCAwIDAgMC0uODktLjE4aC03LjVaTTIzIDE3LjVhNS41IDUuNSAwIDEgMC0xMSAwIDUuNSA1LjUgMCAwIDAgMTEgMFptLTUgLjV2Mi41YS41LjUgMCAxIDEtMSAwVjE4aC0yLjVhLjUuNSAwIDAgMSAwLTFIMTd2LTIuNWEuNS41IDAgMSAxIDEgMFYxN2gyLjVhLjUuNSAwIDAgMSAwIDFIMThaIi8+PC9zdmc+",
+      "properties": {
+        "defaultTab": "auto"
+      }
+    }
+  ]
+}

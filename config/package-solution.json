@@ -1,0 +1,44 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/spfx-build/package-solution.schema.json",
+  "solution": {
+    "name": "Smart Onboarding",
+    "id": "b7c1e2a4-5d3f-4e8a-9b6c-1f2a3d4e5f60",
+    "version": "1.0.0.0",
+    "includeClientSideAssets": true,
+    "skipFeatureDeployment": false,
+    "isDomainIsolated": false,
+    "developer": {
+      "name": "Vivity, Inc.",
+      "privacyUrl": "https://sharepointsmartsolutions.com/privacy",
+      "termsOfUseUrl": "https://sharepointsmartsolutions.com/terms",
+      "websiteUrl": "https://sharepointsmartsolutions.com/smart-onboarding",
+      "mpnId": ""
+    },
+    "metadata": {
+      "shortDescription": {
+        "default": "SharePoint Smart Onboarding — new hire intake and task tracking, all in one site"
+      },
+      "longDescription": {
+        "default": "SharePoint Smart Onboarding gives HR and managers one place to submit new hires and gives everyone else a simple list of the onboarding tasks assigned to them. Submitting a hire creates the tasks from an editable list of task templates and emails each assignee. Everything is stored in SharePoint lists on the site, with no Power Automate flow, no service accounts and no external services. The intake form is customizable, and a one-click setup creates the lists and permission groups."
+      },
+      "screenshotPaths": [],
+      "videoUrl": "",
+      "categories": []
+    },
+    "features": [
+      {
+        "title": "Smart Onboarding Page",
+        "description": "Creates a ready-to-use Onboarding page with the web part already added when the app is added to a site.",
+        "id": "d375716f-5c8e-4778-9156-a3f509fc4b3a",
+        "version": "1.0.0.0",
+        "assets": {
+          "elementManifests": ["elements.xml"],
+          "elementFiles": ["Onboarding.aspx"]
+        }
+      }
+    ]
+  },
+  "paths": {
+    "zippedPackage": "solution/smart-onboarding.sppkg"
+  }
+}
