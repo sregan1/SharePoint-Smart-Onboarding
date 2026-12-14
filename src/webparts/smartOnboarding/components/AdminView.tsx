@@ -18,7 +18,7 @@ import {
   shorthands,
   tokens,
 } from '@fluentui/react-components';
-import { ISetupStatus } from '../models/types';
+import { ISetupStatus, ProcessType } from '../models/types';
 import { GROUP_SUBMITTERS, GROUP_TASK_OWNERS, OnboardingService } from '../services/OnboardingService';
 import { FormFieldsEditor } from './FormFieldsEditor';
 import { SetupPanel } from './SetupPanel';
@@ -55,12 +55,28 @@ const AccessPanel: React.FC<{ service: OnboardingService }> = ({ service }) => {
   const [message, setMessage] = React.useState<{ kind: 'success' | 'error' | 'warning'; text: string } | null>(null);
   const [busy, setBusy] = React.useState('');
   const [confirmReset, setConfirmReset] = React.useState(false);
+  const [pendingReminders, setPendingReminders] = React.useState<{ people: number; tasks: number } | null>(null);
 
   React.useEffect(() => {
     service.getGroupIds().then(setGroups, (e: Error) => setMessage({ kind: 'error', text: e.message }));
   }, [service]);
 
+  const previewReminders = async (): Promise<void> => {
+    setBusy('reminders');
+    setMessage(null);
+    try {
+      const p = await service.previewOverdueReminders();
+      if (p.people === 0) setMessage({ kind: 'success', text: 'Nobody has overdue tasks right now.' });
+      else setPendingReminders(p);
+    } catch (e) {
+      setMessage({ kind: 'error', text: (e as Error).message });
+    } finally {
+      setBusy('');
+    }
+  };
+
   const reminders = async (): Promise<void> => {
+    setPendingReminders(null);
     setBusy('reminders');
     setMessage(null);
     try {
@@ -114,15 +130,15 @@ const AccessPanel: React.FC<{ service: OnboardingService }> = ({ service }) => {
             <tbody>
               <tr>
                 <td className={styles.cell}>{link(groups.submitters, GROUP_SUBMITTERS)}</td>
-                <td className={styles.cell}>Submit and manage hires, and see everyone's tasks.  For HR and managers.</td>
+                <td className={styles.cell}>Submit, edit and manage new hires and departures, and see everyone's tasks.  For HR and managers.</td>
               </tr>
               <tr>
                 <td className={styles.cell}>{link(groups.taskOwners, GROUP_TASK_OWNERS)}</td>
-                <td className={styles.cell}>See hires and work their own tasks.  For IT, facilities and anyone who is assigned tasks.</td>
+                <td className={styles.cell}>Work their own tasks.  They can't open the Hires list, which holds personal details.  For IT, facilities and anyone who is assigned tasks.</td>
               </tr>
               <tr>
                 <td className={styles.cell}>{link(groups.owners, 'Site owners')}</td>
-                <td className={styles.cell}>Everything above, plus this Admin tab: templates, the intake form and setup.</td>
+                <td className={styles.cell}>Everything above, plus this Admin tab: templates, the forms and setup.</td>
               </tr>
             </tbody>
           </table>
@@ -135,12 +151,27 @@ const AccessPanel: React.FC<{ service: OnboardingService }> = ({ service }) => {
       <div className={styles.card}>
         <Text as="h3" size={400} weight="semibold">Maintenance</Text>
         <div className={styles.actions}>
-          <Button disabled={!!busy} icon={busy === 'reminders' ? <Spinner size="tiny" /> : undefined} onClick={() => void reminders()}>Email overdue reminders</Button>
+          <Button disabled={!!busy} icon={busy === 'reminders' ? <Spinner size="tiny" /> : undefined} onClick={() => void previewReminders()}>Email overdue reminders</Button>
           <Button disabled={!!busy} icon={busy === 'reset' ? <Spinner size="tiny" /> : undefined} onClick={() => setConfirmReset(true)}>Reset list permissions</Button>
           <Link href={service.listUrl('hires')} target="_blank" rel="noopener noreferrer">Open the Hires list</Link>
           <Link href={service.listUrl('tasks')} target="_blank" rel="noopener noreferrer">Open the Tasks list</Link>
         </div>
       </div>
+
+      <Dialog open={!!pendingReminders} onOpenChange={(_e, d) => { if (!d.open) setPendingReminders(null); }}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>Send overdue reminders?</DialogTitle>
+            <DialogContent>
+              {pendingReminders ? `${pendingReminders.people} ${pendingReminders.people === 1 ? 'person has' : 'people have'} ${pendingReminders.tasks} overdue ${pendingReminders.tasks === 1 ? 'task' : 'tasks'}.  Each will get one email listing theirs.` : ''}
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setPendingReminders(null)}>Cancel</Button>
+              <Button appearance="primary" onClick={() => void reminders()}>Send</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
 
       <Dialog open={confirmReset} onOpenChange={(_e, d) => { if (!d.open) setConfirmReset(false); }}>
         <DialogSurface>
@@ -163,15 +194,22 @@ const AccessPanel: React.FC<{ service: OnboardingService }> = ({ service }) => {
 export const AdminView: React.FC<IAdminViewProps> = ({ service, status, onSetupChanged }) => {
   const styles = useStyles();
   const [section, setSection] = React.useState<Section>('templates');
+  const [process, setProcess] = React.useState<ProcessType>('Onboarding');
   return (
     <div className={styles.root}>
       <TabList size="small" selectedValue={section} onTabSelect={(_e, d) => setSection(d.value as Section)}>
         <Tab value="templates">Task templates</Tab>
-        <Tab value="form">Intake form</Tab>
+        <Tab value="form">Forms</Tab>
         <Tab value="access">Access and setup</Tab>
       </TabList>
-      {section === 'templates' && <TemplatesEditor service={service} />}
-      {section === 'form' && <FormFieldsEditor service={service} />}
+      {section !== 'access' && (
+        <TabList size="small" appearance="subtle" selectedValue={process} onTabSelect={(_e, d) => setProcess(d.value as ProcessType)} aria-label="Which process to edit">
+          <Tab value="Onboarding">Onboarding</Tab>
+          <Tab value="Offboarding">Offboarding</Tab>
+        </TabList>
+      )}
+      {section === 'templates' && <TemplatesEditor service={service} process={process} />}
+      {section === 'form' && <FormFieldsEditor service={service} process={process} />}
       {section === 'access' && (
         <>
           <AccessPanel service={service} />

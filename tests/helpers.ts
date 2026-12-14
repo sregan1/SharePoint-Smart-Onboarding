@@ -16,9 +16,13 @@ export function newSite(options: IFakeOptions = {}): ISite {
 }
 
 /** A fake site where setup has already run. */
-export async function setUpSite(options: IFakeOptions = {}): Promise<ISite> {
+/** Sets a site up.  The starter task templates are removed unless asked for, so tests start from none. */
+export async function setUpSite(options: IFakeOptions = {}, keepStarterTemplates = false): Promise<ISite> {
   const site = newSite(options);
   await site.svc.runSetup(() => undefined);
+  if (!keepStarterTemplates) {
+    for (const t of await site.svc.getTemplates(true, 'all')) await site.svc.deleteTemplate(t.id as number);
+  }
   return site;
 }
 

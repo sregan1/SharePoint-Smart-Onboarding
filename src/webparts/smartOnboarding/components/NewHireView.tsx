@@ -6,15 +6,17 @@ import {
   MessageBarBody,
   MessageBarTitle,
   Spinner,
+  Tab,
+  TabList,
   Text,
   makeStyles,
   shorthands,
   tokens,
 } from '@fluentui/react-components';
 import { CheckmarkCircle24Filled, Send24Regular } from '@fluentui/react-icons';
-import { FieldValue, IFormField, IGenerateResult, IHire, ITaskTemplate } from '../models/types';
+import { FieldValue, IFormField, IGenerateResult, IHire, ITaskTemplate, PROCESS_INFO, ProcessType } from '../models/types';
 import { OnboardingService } from '../services/OnboardingService';
-import { planTasks } from '../utils/taskRules';
+import { dateFieldFor, planTasks } from '../utils/taskRules';
 import { formatDate } from '../utils/dateUtils';
 import { FieldInput, isEmptyValue } from './shared/FieldInput';
 
@@ -59,6 +61,8 @@ export interface INewHireViewProps {
 
 export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires, onChanged }) => {
   const styles = useStyles();
+  const [process, setProcess] = React.useState<ProcessType>('Onboarding');
+  const info = PROCESS_INFO[process];
   const [fields, setFields] = React.useState<IFormField[] | null>(null);
   const [templates, setTemplates] = React.useState<ITaskTemplate[]>([]);
   const [templatesReadable, setTemplatesReadable] = React.useState(true);
@@ -70,17 +74,25 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
   const [submitError, setSubmitError] = React.useState('');
   const [done, setDone] = React.useState<{ hire: IHire; result: IGenerateResult } | null>(null);
   const [canSeeHires, setCanSeeHires] = React.useState(false);
+  const [isAdmin, setIsAdmin] = React.useState(false);
+  const [savedAnyway, setSavedAnyway] = React.useState(false);
 
   React.useEffect(() => {
     let cancelled = false;
+    setFields(null);
+    setValues({});
+    setErrors({});
+    setSubmitError('');
+    setDone(null);
+    setSavedAnyway(false);
     (async () => {
       try {
-        const f = await service.getFormFields(false);
+        const f = await service.getFormFields(false, process);
         const rights = await service.getRights();
         let t: ITaskTemplate[] = [];
         let readable = true;
         try {
-          t = await service.getTemplates(false);
+          t = await service.getTemplates(false, process);
         } catch {
           readable = false;
         }
@@ -89,19 +101,20 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
         setTemplates(t);
         setTemplatesReadable(readable);
         setCanSeeHires(rights.canViewHires);
+        setIsAdmin(rights.isAdmin);
       } catch (e) {
         if (!cancelled) setLoadError((e as Error).message);
       }
     })();
     return () => { cancelled = true; };
-  }, [service]);
+  }, [service, process]);
 
   if (loadError) {
     return <MessageBar intent="error"><MessageBarBody>{loadError}</MessageBarBody></MessageBar>;
   }
   if (!fields) return <div className={styles.busy}><Spinner label="Loading the form…" /></div>;
 
-  const plan = planTasks(templates, values, fields);
+  const plan = planTasks(templates, values, fields, process);
   const peopleCount = (() => {
     const ids: Record<string, boolean> = {};
     plan.forEach((p) => { if (p.assignee) ids[p.assignee.title] = true; });
@@ -113,6 +126,7 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
     setErrors({});
     setDone(null);
     setSubmitError('');
+    setSavedAnyway(false);
   };
 
   const submit = async (): Promise<void> => {
@@ -130,11 +144,13 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
     setSubmitting(true);
     setSubmitError('');
     try {
-      const outcome = await service.submitHire(fields, values, templates, setProgress);
+      const outcome = await service.submitHire(fields, values, templates, setProgress, process);
       setDone(outcome);
       onChanged();
     } catch (e) {
       setSubmitError((e as Error).message);
+      // The request was saved even though its tasks were not; submitting again would duplicate it.
+      if ((e as { hireSaved?: boolean }).hireSaved) setSavedAnyway(true);
     } finally {
       setSubmitting(false);
       setProgress('');
@@ -143,7 +159,7 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
 
   if (done) {
     const { hire, result } = done;
-    const start = hire.values.StartDate;
+    const start = hire.values[dateFieldFor(hire.process)];
     return (
       <div className={styles.success}>
         <div className={styles.successHead}>
@@ -153,13 +169,13 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
         <Text>
           {result.created.length === 0
             ? 'No tasks were created.'
-            : `${result.created.length} ${result.created.length === 1 ? 'task was' : 'tasks were'} created${typeof start === 'string' && start ? ` for the ${formatDate(start)} start` : ''}, and ${result.emailsSent} ${result.emailsSent === 1 ? 'person was' : 'people were'} emailed.`}
+            : `${result.created.length} ${result.created.length === 1 ? 'task was' : 'tasks were'} created${typeof start === 'string' && start ? (hire.process === 'Offboarding' ? ` for the ${formatDate(start)} last day` : ` for the ${formatDate(start)} start`) : ''}, and ${result.emailsSent} ${result.emailsSent === 1 ? 'person was' : 'people were'} emailed.`}
         </Text>
         {result.skipped.length > 0 && (
           <MessageBar intent="warning">
             <MessageBarBody>
               <MessageBarTitle>Some tasks have no one to assign them to</MessageBarTitle>
-              {result.skipped.join(', ')}.  Add an assignee to the template, then open the hire in the Hires tab and choose "Create missing tasks".
+              {result.skipped.join(', ')}.  Add an assignee to the template, then open it in the People tab and choose "Create missing tasks".
             </MessageBarBody>
           </MessageBar>
         )}
@@ -172,8 +188,8 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
           </MessageBar>
         )}
         <div className={styles.actions}>
-          <Button appearance="primary" onClick={reset}>Add another hire</Button>
-          {canSeeHires && <Button onClick={onViewHires}>View hires</Button>}
+          <Button appearance="primary" onClick={reset}>{process === 'Offboarding' ? 'Add another departure' : 'Add another hire'}</Button>
+          {canSeeHires && <Button onClick={onViewHires}>View people</Button>}
         </div>
       </div>
     );
@@ -182,12 +198,16 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
   return (
     <div className={styles.layout}>
       <div className={styles.formCard}>
-        <Text as="h3" size={500} weight="semibold" block style={{ marginBottom: tokens.spacingVerticalM }}>New hire details</Text>
+        <TabList size="small" selectedValue={process} onTabSelect={(_e, d) => setProcess(d.value as ProcessType)} style={{ marginBottom: tokens.spacingVerticalM }}>
+          <Tab value="Onboarding">New hire</Tab>
+          <Tab value="Offboarding">Departure</Tab>
+        </TabList>
+        <Text as="h3" size={500} weight="semibold" block style={{ marginBottom: tokens.spacingVerticalM }}>{process === 'Offboarding' ? 'Departure details' : 'New hire details'}</Text>
         {submitError && (
           <MessageBar intent="error" style={{ marginBottom: tokens.spacingVerticalM }}>
             <MessageBarBody>
-              <MessageBarTitle>The hire could not be fully submitted</MessageBarTitle>
-              {submitError}  If the hire was saved, open it in the Hires tab and choose "Create missing tasks".
+              <MessageBarTitle>The {info.person} could not be fully submitted</MessageBarTitle>
+              {submitError}  {savedAnyway ? 'Do not submit it again.  Open it in the People tab and choose "Create missing tasks".' : 'Nothing was saved, so you can try again.'}
             </MessageBarBody>
           </MessageBar>
         )}
@@ -205,20 +225,21 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
           ))}
         </div>
         <div className={styles.actions}>
-          <Button appearance="primary" icon={submitting ? <Spinner size="tiny" /> : <Send24Regular />} disabled={submitting} onClick={() => void submit()}>
-            Submit new hire
+          <Button appearance="primary" icon={submitting ? <Spinner size="tiny" /> : <Send24Regular />} disabled={submitting || savedAnyway} onClick={() => void submit()}>
+            {info.submitLabel}
           </Button>
           {submitting && <Text className={styles.muted} role="status">{progress}</Text>}
+          {savedAnyway && canSeeHires && <Button onClick={onViewHires}>View people</Button>}
         </div>
       </div>
 
-      <div className={styles.side}>
+      {isAdmin && <div className={styles.side}>
         <Card className={styles.sideCard}>
-          <Text weight="semibold" size={400}>Tasks that will be created</Text>
+          <Text weight="semibold" size={400}>Tasks that will be created (admin preview)</Text>
           {!templatesReadable ? (
             <Text className={styles.muted}>The task list can't be previewed with your access, but tasks are still created when you submit.</Text>
           ) : plan.length === 0 ? (
-            <Text className={styles.muted}>No task templates apply yet.  An admin can add them on the Admin tab.</Text>
+            <Text className={styles.muted}>No {info.word} task templates apply yet.  An admin can add them on the Admin tab.</Text>
           ) : (
             <>
               <Text className={styles.muted}>{plan.length} {plan.length === 1 ? 'task' : 'tasks'} for {peopleCount} {peopleCount === 1 ? 'person' : 'people'}.  This list updates as you fill in the form.</Text>
@@ -236,7 +257,7 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
             </>
           )}
         </Card>
-      </div>
+      </div>}
     </div>
   );
 };

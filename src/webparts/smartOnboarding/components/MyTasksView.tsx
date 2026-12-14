@@ -1,6 +1,7 @@
 import * as React from 'react';
 import {
   Badge,
+  Input,
   Button,
   Card,
   Checkbox,
@@ -21,6 +22,7 @@ import {
   ChevronDown16Regular,
   ChevronUp16Regular,
   Person16Regular,
+  Search20Regular,
 } from '@fluentui/react-icons';
 import { IPerson, ITask, IUserRights } from '../models/types';
 import { OnboardingService } from '../services/OnboardingService';
@@ -70,7 +72,7 @@ const useStyles = makeStyles({
   emptyIcon: { color: tokens.colorPaletteGreenForeground1 },
 });
 
-type Filter = 'open' | 'done' | 'all';
+type Filter = 'open' | 'overdue' | 'week' | 'done' | 'all';
 
 export interface IMyTasksViewProps {
   service: OnboardingService;
@@ -152,6 +154,7 @@ export const MyTasksView: React.FC<IMyTasksViewProps> = ({ service, me, rights, 
   const [loadingAll, setLoadingAll] = React.useState(false);
   const [busy, setBusy] = React.useState<Record<number, boolean>>({});
   const [error, setError] = React.useState('');
+  const [query, setQuery] = React.useState('');
 
   React.useEffect(() => {
     if (!everyone) return;
@@ -189,15 +192,26 @@ export const MyTasksView: React.FC<IMyTasksViewProps> = ({ service, me, rights, 
   const week = open.filter((t) => { const d = daysFromToday(t.dueDate); return d !== null && d >= 0 && d <= 7; }).length;
   const completed = source.length - open.length;
 
-  const shown = source.filter((t) => (filter === 'all' ? true : filter === 'open' ? t.status !== 'Complete' : t.status === 'Complete'));
+  const q = query.trim().toLowerCase();
+  const matches = (t: ITask): boolean => {
+    const d = daysFromToday(t.dueDate);
+    switch (filter) {
+      case 'all': return true;
+      case 'open': return t.status !== 'Complete';
+      case 'overdue': return t.status !== 'Complete' && d !== null && d < 0;
+      case 'week': return t.status !== 'Complete' && d !== null && d >= 0 && d <= 7;
+      default: return t.status === 'Complete';
+    }
+  };
+  const shown = source.filter((t) => matches(t) && (!q || t.title.toLowerCase().indexOf(q) >= 0 || t.hireName.toLowerCase().indexOf(q) >= 0 || (t.assignedTo ? t.assignedTo.title.toLowerCase().indexOf(q) >= 0 : false)));
 
   // Group by hire, soonest-starting hire first.
-  const groups: { key: string; name: string; start: string; tasks: ITask[] }[] = [];
+  const groups: { key: string; name: string; start: string; process: ITask['process']; tasks: ITask[] }[] = [];
   shown.forEach((t) => {
     const key = String(t.hireId);
     let g = groups.filter((x) => x.key === key)[0];
     if (!g) {
-      g = { key, name: t.hireName || 'Unknown hire', start: t.hireStartDate, tasks: [] };
+      g = { key, name: t.hireName || 'Unknown hire', start: t.hireStartDate, process: t.process, tasks: [] };
       groups.push(g);
     }
     g.tasks.push(t);
@@ -230,9 +244,12 @@ export const MyTasksView: React.FC<IMyTasksViewProps> = ({ service, me, rights, 
       <div className={styles.toolbar}>
         <TabList size="small" selectedValue={filter} onTabSelect={(_e, d) => setFilter(d.value as Filter)}>
           <Tab value="open">Open</Tab>
+          <Tab value="overdue">Overdue</Tab>
+          <Tab value="week">Due this week</Tab>
           <Tab value="done">Completed</Tab>
           <Tab value="all">All</Tab>
         </TabList>
+        <Input contentBefore={<Search20Regular />} placeholder="Search tasks" aria-label="Search tasks" value={query} onChange={(_e, d) => setQuery(d.value)} />
         {rights.isAdmin && (
           <Switch
             label="Show everyone's tasks"
@@ -251,7 +268,7 @@ export const MyTasksView: React.FC<IMyTasksViewProps> = ({ service, me, rights, 
             {filter === 'done' ? 'Nothing completed yet' : source.length === 0 ? 'No tasks assigned to you' : 'You\'re all caught up'}
           </Text>
           <Text>
-            {source.length === 0 ? 'When a new hire is submitted, your tasks will appear here and you\'ll get an email.' : 'Nothing to show for this filter.'}
+            {source.length === 0 ? 'When a new hire or departure is submitted, your tasks will appear here and you\'ll get an email.' : 'Nothing to show for this filter.'}
           </Text>
         </div>
       ) : (
@@ -259,7 +276,8 @@ export const MyTasksView: React.FC<IMyTasksViewProps> = ({ service, me, rights, 
           <div key={g.key} className={styles.group}>
             <div className={styles.groupHeader}>
               <Text size={400} weight="semibold">{g.name}</Text>
-              {g.start && <Text size={200} className={styles.muted}>Starts {formatDate(g.start)}</Text>}
+              {g.process === 'Offboarding' && <Badge appearance="tint" color="important" size="small">Offboarding</Badge>}
+              {g.start && <Text size={200} className={styles.muted}>{g.process === 'Offboarding' ? 'Last day' : 'Starts'} {formatDate(g.start)}</Text>}
             </div>
             {g.tasks.map((t) => (
               <TaskCard

@@ -483,7 +483,9 @@ export class FakeSharePoint {
     if (!select) return null;
     for (const raw of select.split(',')) {
       const name = raw.split('/')[0];
-      if (!this.field(list, name)) return `Column '${name}' does not exist.  It may have been deleted or renamed.`;
+      const base = /Id$/.test(name) ? this.field(list, name.replace(/Id$/, '')) : undefined;
+      const idOfRef = !!base && (base.type === 'Lookup' || base.type === 'User');
+      if (!this.field(list, name) && !idOfRef) return `Column '${name}' does not exist.  It may have been deleted or renamed.`;
     }
     return null;
   }
@@ -552,7 +554,15 @@ export class FakeSharePoint {
     for (const raw of entries) {
       const [name, sub] = raw.split('/');
       const f = this.field(list, name);
-      if (!f) continue;
+      if (!f) {
+        // "HireId" / "AssignedToId": the id behind a lookup or person column.
+        const base = /Id$/.test(name) ? this.field(list, name.replace(/Id$/, '')) : undefined;
+        if (base && !sub && (base.type === 'Lookup' || base.type === 'User')) {
+          const v = item.values[name];
+          out[name] = v === undefined ? null : v;
+        }
+        continue;
+      }
       if (!sub) {
         out[name] = this.plain(list, f, item);
         continue;

@@ -24,18 +24,25 @@ import {
 import {
   ChevronDown20Regular,
   ChevronUp20Regular,
+  ArrowDownload20Regular,
   Delete20Regular,
+  Edit20Regular,
   Search20Regular,
 } from '@fluentui/react-icons';
-import { FieldValue, IFormField, IHire, ITask, ITaskTemplate, IUserRights } from '../models/types';
+import { FieldValue, IFormField, IHire, IPerson, ITask, ITaskTemplate, IUserRights, PROCESS_INFO, ProcessType } from '../models/types';
 import { OnboardingService } from '../services/OnboardingService';
 import { daysFromToday, formatDate, formatDateTime } from '../utils/dateUtils';
-import { START_DATE_FIELD, valueAsStrings } from '../utils/taskRules';
+import { dateFieldFor, valueAsStrings } from '../utils/taskRules';
+import { downloadText, toCsv } from '../utils/csv';
+import { FieldInput, isEmptyValue } from './shared/FieldInput';
+import { PeoplePicker } from './shared/PeoplePicker';
 
 const useStyles = makeStyles({
   root: { display: 'flex', flexDirection: 'column', rowGap: tokens.spacingVerticalM },
   toolbar: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: tokens.spacingHorizontalL, rowGap: tokens.spacingVerticalS },
   search: { minWidth: '240px' },
+  summary: { display: 'flex', flexWrap: 'wrap', columnGap: tokens.spacingHorizontalM, rowGap: tokens.spacingVerticalS },
+  summaryItem: { flexGrow: 1, flexBasis: '140px', backgroundColor: tokens.colorNeutralBackground1, ...shorthands.padding(tokens.spacingVerticalS, tokens.spacingHorizontalL), ...shorthands.borderRadius(tokens.borderRadiusLarge), boxShadow: tokens.shadow2 },
   card: { ...shorthands.padding('0') },
   row: {
     display: 'flex',
@@ -85,6 +92,7 @@ const useStyles = makeStyles({
 });
 
 type Filter = 'active' | 'complete' | 'all';
+type Kind = 'all' | ProcessType;
 type HireState = 'pending' | 'noTasks' | 'notStarted' | 'inProgress' | 'complete';
 
 interface IHireSummary {
@@ -134,14 +142,23 @@ export const HiresView: React.FC<IHiresViewProps> = ({ service, rights }) => {
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
   const [filter, setFilter] = React.useState<Filter>('active');
+  const [kind, setKind] = React.useState<Kind>('all');
   const [query, setQuery] = React.useState('');
   const [openId, setOpenId] = React.useState<number | null>(null);
   const [busyId, setBusyId] = React.useState<number | null>(null);
   const [confirmDelete, setConfirmDelete] = React.useState<IHire | null>(null);
+  const [editing, setEditing] = React.useState<IHire | null>(null);
+  const [editValues, setEditValues] = React.useState<Record<string, FieldValue>>({});
+  const [editErrors, setEditErrors] = React.useState<Record<string, string>>({});
+  const [editError, setEditError] = React.useState('');
+  const [saving, setSaving] = React.useState(false);
+  const [limit, setLimit] = React.useState(50);
+  const [reassigning, setReassigning] = React.useState<ITask | null>(null);
+  const [newOwner, setNewOwner] = React.useState<IPerson | null>(null);
 
   const load = React.useCallback(async (): Promise<void> => {
     try {
-      const f = await service.getFormFields(true);
+      const f = await service.getFormFields(true, 'all');
       const [h, t] = await Promise.all([service.getHires(f), service.getTasks()]);
       setFields(f);
       setHires(h);
@@ -159,8 +176,8 @@ export const HiresView: React.FC<IHiresViewProps> = ({ service, rights }) => {
     setNotice('');
     setError('');
     try {
-      const templates: ITaskTemplate[] = await service.getTemplates(false);
-      const result = await service.generateTasks(hire, fields, templates);
+      const templates: ITaskTemplate[] = await service.getTemplates(false, hire.process);
+      const result = await service.generateTasks(hire, fields.filter((f) => f.process === hire.process), templates);
       const parts = [`${result.created.length} ${result.created.length === 1 ? 'task' : 'tasks'} created`];
       if (result.alreadyExisting > 0) parts.push(`${result.alreadyExisting} already existed`);
       if (result.skipped.length > 0) parts.push(`${result.skipped.length} skipped for lack of an assignee (${result.skipped.join(', ')})`);
@@ -172,6 +189,57 @@ export const HiresView: React.FC<IHiresViewProps> = ({ service, rights }) => {
     } finally {
       setBusyId(null);
     }
+  };
+
+  const startEdit = (hire: IHire): void => {
+    setEditing(hire);
+    setEditValues({ ...hire.values });
+    setEditErrors({});
+    setEditError('');
+  };
+
+  const saveEdit = async (): Promise<void> => {
+    if (!editing) return;
+    const own = fields.filter((f) => f.process === editing.process && f.active);
+    const found: Record<string, string> = {};
+    own.forEach((f) => { if (f.required && isEmptyValue(editValues[f.fieldName])) found[f.fieldName] = `${f.label} is required.`; });
+    setEditErrors(found);
+    if (Object.keys(found).length > 0) return;
+    setSaving(true);
+    setEditError('');
+    try {
+      await service.updateHire(editing, own, editValues);
+      setEditing(null);
+      setNotice('Changes saved.  Due dates of unfinished tasks moved with the new date.');
+      await load();
+    } catch (e) {
+      setEditError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reassign = async (): Promise<void> => {
+    if (!reassigning || !newOwner) return;
+    const task = reassigning;
+    setReassigning(null);
+    try {
+      const moved = await service.reassignTask(task, newOwner);
+      setTasks((all) => all.map((t) => (t.id === moved.id ? moved : t)));
+      setNotice(`"${task.title}" now belongs to ${moved.assignedTo ? moved.assignedTo.title : newOwner.title}.`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const exportCsv = (list: IHire[]): void => {
+    const header = ['Name', 'Type', 'Date', 'Submitted', 'Submitted by', 'Tasks done', 'Tasks total'];
+    const rows = list.map((h) => {
+      const mine = tasks.filter((t) => t.hireId === h.id);
+      const d = h.values[dateFieldFor(h.process)];
+      return [h.name, h.process === 'Offboarding' ? 'Departure' : 'New hire', typeof d === 'string' ? d : '', h.created, h.createdBy, String(mine.filter((t) => t.status === 'Complete').length), String(mine.length)];
+    });
+    downloadText('smart-onboarding-people.csv', toCsv([header].concat(rows)));
   };
 
   const remove = async (hire: IHire): Promise<void> => {
@@ -189,11 +257,12 @@ export const HiresView: React.FC<IHiresViewProps> = ({ service, rights }) => {
   };
 
   if (!hires) {
-    return error ? <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar> : <Spinner label="Loading hires…" />;
+    return error ? <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar> : <Spinner label="Loading…" />;
   }
 
   const q = query.trim().toLowerCase();
   const summaries = hires.map((h) => summarize(h, tasks)).filter((s) => {
+    if (kind !== 'all' && s.hire.process !== kind) return false;
     if (filter === 'active' && s.state === 'complete') return false;
     if (filter === 'complete' && s.state !== 'complete') return false;
     if (!q) return true;
@@ -203,41 +272,64 @@ export const HiresView: React.FC<IHiresViewProps> = ({ service, rights }) => {
 
   return (
     <div className={styles.root}>
+      <div className={styles.summary}>
+        {[
+          ['Requests in progress', hires.filter((h) => summarize(h, tasks).state !== 'complete').length],
+          ['Departures in progress', hires.filter((h) => h.process === 'Offboarding' && summarize(h, tasks).state !== 'complete').length],
+          ['Overdue tasks', tasks.filter((t) => t.status !== 'Complete' && t.dueDate && (daysFromToday(t.dueDate) ?? 0) < 0).length],
+          ['Tasks done', tasks.filter((t) => t.status === 'Complete').length],
+        ].map(([label, n]) => (
+          <div key={label as string} className={styles.summaryItem}>
+            <Text size={600} weight="semibold" block>{n}</Text>
+            <Text size={200} className={styles.muted}>{label}</Text>
+          </div>
+        ))}
+      </div>
       <div className={styles.toolbar}>
         <TabList size="small" selectedValue={filter} onTabSelect={(_e, d) => setFilter(d.value as Filter)}>
           <Tab value="active">In progress</Tab>
           <Tab value="complete">Complete</Tab>
           <Tab value="all">All</Tab>
         </TabList>
+        <TabList size="small" selectedValue={kind} onTabSelect={(_e, d) => setKind(d.value as Kind)} aria-label="Kind of request">
+          <Tab value="all">Everyone</Tab>
+          <Tab value="Onboarding">New hires</Tab>
+          <Tab value="Offboarding">Departures</Tab>
+        </TabList>
         <Input
           className={styles.search}
           contentBefore={<Search20Regular />}
-          placeholder="Search hires"
-          aria-label="Search hires"
+          placeholder="Search people"
+          aria-label="Search people"
           value={query}
           onChange={(_e, d) => setQuery(d.value)}
         />
+        <Button size="small" appearance="subtle" icon={<ArrowDownload20Regular />} disabled={summaries.length === 0} onClick={() => exportCsv(summaries.map((s) => s.hire))}>Export CSV</Button>
       </div>
       {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
       {notice && <MessageBar intent="success"><MessageBarBody>{notice}</MessageBarBody></MessageBar>}
 
       {summaries.length === 0 ? (
         <div className={styles.empty}>
-          <Text>{hires.length === 0 ? 'No hires have been submitted yet.' : 'No hires match this view.'}</Text>
+          <Text>{hires.length === 0 ? 'No hires or departures have been submitted yet.' : 'Nobody matches this view.'}</Text>
         </div>
       ) : (
-        summaries.map((s) => {
+        summaries.slice(0, limit).map((s) => {
           const open = openId === s.hire.id;
-          const start = s.hire.values[START_DATE_FIELD];
+          const start = s.hire.values[dateFieldFor(s.hire.process)];
+          const info = PROCESS_INFO[s.hire.process];
           const busy = busyId === s.hire.id;
           const missingTasks = !s.hire.tasksGenerated;
           return (
             <Card key={s.hire.id} className={styles.card} appearance="filled">
               <button type="button" className={styles.row} aria-expanded={open} onClick={() => setOpenId(open ? null : s.hire.id)}>
                 <span className={styles.rowName}>
-                  <Text weight="semibold" size={400} block>{s.hire.name}</Text>
+                  <Text weight="semibold" size={400} block>
+                    {s.hire.name}{' '}
+                    {s.hire.process === 'Offboarding' && <Badge appearance="tint" color="important" size="small">Offboarding</Badge>}
+                  </Text>
                   <Text size={200} className={styles.muted}>
-                    {typeof start === 'string' && start ? `Starts ${formatDate(start)}` : 'No start date'}
+                    {typeof start === 'string' && start ? `${info.dateShort} ${formatDate(start)}` : `No ${info.dateLabel.toLowerCase()}`}
                   </Text>
                 </span>
                 <span className={styles.rowProgress}>
@@ -256,7 +348,7 @@ export const HiresView: React.FC<IHiresViewProps> = ({ service, rights }) => {
               {open && (
                 <div className={styles.detail}>
                   <div className={styles.facts}>
-                    {fields.filter((f) => f.fieldName !== 'Title' && (f.active || displayValue(s.hire.values[f.fieldName], f))).map((f) => {
+                    {fields.filter((f) => f.process === s.hire.process && f.fieldName !== 'Title' && (f.active || displayValue(s.hire.values[f.fieldName], f))).map((f) => {
                       const text = displayValue(s.hire.values[f.fieldName], f);
                       return (
                         <div key={f.fieldName}>
@@ -282,6 +374,9 @@ export const HiresView: React.FC<IHiresViewProps> = ({ service, rights }) => {
                           <Text className={styles.taskCol}>{t.assignedTo ? t.assignedTo.title : 'Unassigned'}</Text>
                           <Text className={styles.taskCol}>{t.dueDate ? `Due ${formatDate(t.dueDate)}` : ''}</Text>
                           <Badge appearance="tint" color={t.status === 'Complete' ? 'success' : t.status === 'In progress' ? 'informative' : 'subtle'}>{t.status}</Badge>
+                          {rights.canSubmitHires && t.status !== 'Complete' && (
+                            <Button size="small" appearance="subtle" aria-label={`Reassign ${t.title}`} onClick={() => { setNewOwner(null); setReassigning(t); }}>Reassign</Button>
+                          )}
                         </div>
                       ))
                     )}
@@ -293,9 +388,12 @@ export const HiresView: React.FC<IHiresViewProps> = ({ service, rights }) => {
                         Create missing tasks
                       </Button>
                     )}
+                    {rights.canSubmitHires && (
+                      <Button appearance="secondary" disabled={busy} icon={<Edit20Regular />} onClick={() => startEdit(s.hire)}>Edit</Button>
+                    )}
                     {rights.canDeleteHires && (
                       <Button appearance="subtle" disabled={busy} icon={<Delete20Regular />} onClick={() => setConfirmDelete(s.hire)}>
-                        Delete hire
+                        Delete
                       </Button>
                     )}
                   </div>
@@ -306,12 +404,57 @@ export const HiresView: React.FC<IHiresViewProps> = ({ service, rights }) => {
         })
       )}
 
+      {summaries.length > limit && (
+        <div><Button onClick={() => setLimit(limit + 50)}>Show more ({summaries.length - limit} left)</Button></div>
+      )}
+
+      <Dialog open={!!reassigning} onOpenChange={(_e, d) => { if (!d.open) setReassigning(null); }}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>Reassign {reassigning?.title}</DialogTitle>
+            <DialogContent>
+              <PeoplePicker service={service} value={newOwner} onChange={setNewOwner} />
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setReassigning(null)}>Cancel</Button>
+              <Button appearance="primary" disabled={!newOwner} onClick={() => void reassign()}>Reassign</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+
+      <Dialog open={!!editing} onOpenChange={(_e, d) => { if (!d.open && !saving) setEditing(null); }}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>Edit {editing?.name}</DialogTitle>
+            <DialogContent>
+              {editError && <MessageBar intent="error"><MessageBarBody>{editError}</MessageBarBody></MessageBar>}
+              {editing && fields.filter((f) => f.process === editing.process && f.active).map((f) => (
+                <div key={f.fieldName} style={{ marginBottom: tokens.spacingVerticalM }}>
+                  <FieldInput
+                    service={service}
+                    field={f}
+                    value={editValues[f.fieldName]}
+                    error={editErrors[f.fieldName]}
+                    onChange={(v) => setEditValues((prev) => ({ ...prev, [f.fieldName]: v }))}
+                  />
+                </div>
+              ))}
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" disabled={saving} onClick={() => setEditing(null)}>Cancel</Button>
+              <Button appearance="primary" disabled={saving} icon={saving ? <Spinner size="tiny" /> : undefined} onClick={() => void saveEdit()}>Save</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+
       <Dialog open={!!confirmDelete} onOpenChange={(_e, d) => { if (!d.open) setConfirmDelete(null); }}>
         <DialogSurface>
           <DialogBody>
             <DialogTitle>Delete {confirmDelete?.name}?</DialogTitle>
             <DialogContent>
-              This removes the hire and all of their onboarding tasks.  It can't be undone from here, though SharePoint keeps deleted items in the site recycle bin for a while.
+              This removes the {confirmDelete?.process === 'Offboarding' ? 'departure' : 'hire'} and all of their tasks.  It can't be undone from here, though SharePoint keeps deleted items in the site recycle bin for a while.
             </DialogContent>
             <DialogActions>
               <Button appearance="secondary" onClick={() => setConfirmDelete(null)}>Cancel</Button>

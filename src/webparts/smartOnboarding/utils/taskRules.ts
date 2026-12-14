@@ -1,9 +1,15 @@
-import { FieldValue, IFormField, IHire, IPerson, ITaskTemplate } from '../models/types';
-import { addDays } from './dateUtils';
+import { DEFAULT_PROCESS, FieldValue, IFormField, IHire, IPerson, ITaskTemplate, PROCESS_INFO, ProcessType } from '../models/types';
+import { addBusinessDays, addDays } from './dateUtils';
 
-/** Internal names the task rules depend on.  Both are core fields and always exist. */
+/** Internal names the task rules depend on.  These are core fields and always exist. */
 export const START_DATE_FIELD = 'StartDate';
+export const LAST_DAY_FIELD = 'LastDay';
 export const MANAGER_FIELD = 'Manager';
+
+/** The core date a process counts task due dates from: start date, or last day. */
+export function dateFieldFor(process: ProcessType | undefined): string {
+  return PROCESS_INFO[process || DEFAULT_PROCESS].dateField;
+}
 
 /** Plain-text list of the values a field holds, used to compare against rule values. */
 export function valueAsStrings(value: FieldValue, type: IFormField['type']): string[] {
@@ -39,8 +45,9 @@ export function resolveAssignee(
   return template.assignedTo;
 }
 
-export function computeDueDate(startDate: string, offsetDays: number): string {
-  return startDate ? addDays(startDate, offsetDays) : '';
+export function computeDueDate(startDate: string, offsetDays: number, businessDays = false): string {
+  if (!startDate) return '';
+  return businessDays ? addBusinessDays(startDate, offsetDays) : addDays(startDate, offsetDays);
 }
 
 export interface IPlannedTask {
@@ -49,32 +56,34 @@ export interface IPlannedTask {
   dueDate: string;
 }
 
-/** The tasks a hire with these answers would get, in template order. */
+/** The tasks a request with these answers would get, in template order. */
 export function planTasks(
   templates: ITaskTemplate[],
   values: Record<string, FieldValue>,
-  fields: IFormField[]
+  fields: IFormField[],
+  process: ProcessType = DEFAULT_PROCESS
 ): IPlannedTask[] {
-  const startDate = typeof values[START_DATE_FIELD] === 'string' ? (values[START_DATE_FIELD] as string) : '';
+  const dateField = dateFieldFor(process);
+  const startDate = typeof values[dateField] === 'string' ? (values[dateField] as string) : '';
   return templates
-    .filter((t) => t.active && templateApplies(t, values, fields))
+    .filter((t) => (t.process || DEFAULT_PROCESS) === process && t.active && templateApplies(t, values, fields))
     .sort((a, b) => a.sortOrder - b.sortOrder)
     .map((t) => ({
       template: t,
       assignee: resolveAssignee(t, values),
-      dueDate: computeDueDate(startDate, t.dueOffsetDays),
+      dueDate: computeDueDate(startDate, t.dueOffsetDays, !!t.businessDays),
     }));
 }
 
 export function hireStartDate(hire: IHire): string {
-  const v = hire.values[START_DATE_FIELD];
+  const v = hire.values[dateFieldFor(hire.process)];
   return typeof v === 'string' ? v : '';
 }
 
 const RESERVED = [
   'id', 'title', 'author', 'editor', 'created', 'modified', 'contenttype', 'attachments',
   'tasksgenerated', 'hire', 'assignedto', 'duedate', 'taskstatus', 'instructions',
-  'completeddate', 'completedby', 'templateid', 'hirestartdate',
+  'completeddate', 'completedby', 'templateid', 'hirestartdate', 'process', 'startdate', 'lastday', 'manager',
 ];
 
 /** Builds a column internal name from a label: letters and digits only, unique among `taken`. */

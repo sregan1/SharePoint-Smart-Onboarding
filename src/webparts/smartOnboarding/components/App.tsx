@@ -139,8 +139,8 @@ const Shell: React.FC<IAppProps> = ({ service, defaultTab }) => {
   const tabs: { key: AppTab; label: string }[] = [];
   if (rights && status?.ready) {
     if (rights.canWorkTasks) tabs.push({ key: 'tasks', label: 'My tasks' });
-    if (rights.canSubmitHires) tabs.push({ key: 'newHire', label: 'New hire' });
-    if (rights.canViewHires) tabs.push({ key: 'hires', label: 'Hires' });
+    if (rights.canSubmitHires) tabs.push({ key: 'newHire', label: 'New request' });
+    if (rights.canViewHires) tabs.push({ key: 'hires', label: 'People' });
     if (rights.isAdmin) tabs.push({ key: 'admin', label: 'Admin' });
   }
 
@@ -166,7 +166,7 @@ const Shell: React.FC<IAppProps> = ({ service, defaultTab }) => {
     content = (
       <MessageBar intent="error">
         <MessageBarBody>
-          <MessageBarTitle>Couldn't load onboarding</MessageBarTitle>
+          <MessageBarTitle>Couldn't load Smart Onboarding</MessageBarTitle>
           {error}
         </MessageBarBody>
         <Button onClick={() => void load()}>Try again</Button>
@@ -211,7 +211,7 @@ const Shell: React.FC<IAppProps> = ({ service, defaultTab }) => {
         <div className={styles.logo} aria-hidden="true"><PeopleAdd24Regular /></div>
         <div className={styles.titles}>
           <Text as="h2" size={500} weight="semibold" block>Smart Onboarding</Text>
-          <Text size={200} className={styles.subtitle} block>Submit new hires and keep every onboarding task on track.</Text>
+          <Text size={200} className={styles.subtitle} block>Submit new hires and departures, and keep every task on track.</Text>
         </div>
         {tabs.length > 0 && (
           <TabList selectedValue={active ?? undefined} onTabSelect={(_e, d) => setTab(d.value as AppTab)}>

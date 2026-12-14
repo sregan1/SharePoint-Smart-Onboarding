@@ -52,9 +52,9 @@ describe('first run', () => {
     await clickButton('Set up now');
     await waitFor(() => findTab('Admin'), 'the Admin tab after setup');
     assert.equal(Object.keys(sp.lists).length, 4);
-    assert.ok(findTab('New hire'));
+    assert.ok(findTab('New request'));
     assert.ok(findTab('My tasks'));
-    assert.ok(findTab('Hires'));
+    assert.ok(findTab('People'));
   });
 
   it('tells a non-owner that setup has not happened', async () => {
@@ -77,7 +77,7 @@ describe('first run', () => {
     const { sp, svc } = newSite();
     sp.failWhen = () => true;
     await mount(svc);
-    await waitForText("Couldn't load onboarding");
+    await waitForText("Couldn't load Smart Onboarding");
     sp.failWhen = null;
     await clickButton('Try again');
     await waitForText('Set up Smart Onboarding');
@@ -85,13 +85,13 @@ describe('first run', () => {
 });
 
 describe('roles', () => {
-  it('shows a task owner only My tasks and Hires', async () => {
+  it('shows a task owner only My tasks', async () => {
     const site = await siteWithHire();
     const svc = asUser(site, site.sp.user('Ian IT').id, [taskOwnersGroup(site.sp)]);
     await mount(svc);
     await waitFor(() => findTab('My tasks'), 'My tasks tab');
-    assert.ok(findTab('Hires'));
-    assert.equal(findTab('New hire'), null);
+    assert.equal(findTab('People'), null);
+    assert.equal(findTab('New request'), null);
     assert.equal(findTab('Admin'), null);
   });
 
@@ -99,9 +99,9 @@ describe('roles', () => {
     const site = await siteWithHire();
     const svc = asUser(site, site.sp.user('Hana Hr').id, [submittersGroup(site.sp)]);
     await mount(svc);
-    await waitFor(() => findTab('New hire'), 'New hire tab');
+    await waitFor(() => findTab('New request'), 'New request tab');
     assert.ok(findTab('My tasks'));
-    assert.ok(findTab('Hires'));
+    assert.ok(findTab('People'));
     assert.equal(findTab('Admin'), null);
   });
 
@@ -214,11 +214,19 @@ describe('New hire', () => {
     assert.equal(site.sp.rows(LIST_TITLES.hires).length, 1, 'nothing new was saved');
   });
 
+  it('shows the task preview to admins only', async () => {
+    const site = await siteWithHire();
+    const { sp } = site;
+    await mount(asUser(site, sp.user('Hana Hr').id, [submittersGroup(sp)]), 'newHire');
+    await waitForText('New hire details');
+    assert.ok(!hasText('Tasks that will be created'));
+  });
+
   it('submits a hire end to end, previewing and then creating the tasks', async () => {
     const site = await siteWithHire();
     const { sp } = site;
     const before = sp.rows(LIST_TITLES.tasks).length;
-    const svc = asUser(site, sp.user('Hana Hr').id, [submittersGroup(sp)]);
+    const svc = asUser(site, 1, [sp.ownersGroupId]);
     await mount(svc, 'newHire');
     await waitForText('New hire details');
     assert.ok(hasText('Tasks that will be created'));
@@ -257,6 +265,45 @@ describe('New hire', () => {
     assert.equal((byId('onb-field-Title') as HTMLInputElement).value, '');
   });
 
+  it('switches to the departure form and creates departure tasks', async () => {
+    const site = await siteWithHire();
+    const { sp } = site;
+    await site.svc.saveTemplate(template({ title: 'Disable accounts', process: 'Offboarding', assignedTo: person(sp, 'Ian IT'), dueOffsetDays: 0, sortOrder: 10 }));
+    const svc = asUser(site, 1, [sp.ownersGroupId]);
+    await mount(svc, 'newHire');
+    await waitForText('New hire details');
+    assert.ok(byId('onb-field-StartDate'));
+
+    await clickTab('Departure');
+    await waitForText('Departure details');
+    await waitFor(() => byId('onb-field-LastDay'), 'the departure form');
+    assert.equal(byId('onb-field-StartDate'), null);
+    assert.ok(hasText('Disable accounts'));
+    assert.ok(!hasText('Create accounts'), 'new hire templates are not previewed on the departure form');
+
+    await clickButton('Submit departure');
+    await waitForText('Last day is required.');
+    assert.ok(hasText('Reason for leaving is required.'));
+
+    await setValue(byId('onb-field-Title')!, 'Linus Leaver');
+    await setValue(byId('onb-field-LastDay')!, '2027-03-05');
+    await setValue(byId('onb-field-ReasonForLeaving')!, 'Retirement');
+    await setValue(byId('onb-field-Manager') as HTMLInputElement, 'maya');
+    const option = await waitFor(() => document.querySelector<HTMLElement>('[role="option"]'), 'people search result');
+    await click(option);
+    await waitFor(() => hasText('Maya Manager'), 'chosen manager');
+    await clickButton('Submit departure');
+    await waitForText('Linus Leaver has been submitted');
+    assert.ok(hasText('for the') && hasText('last day'));
+
+    const row = sp.rows(LIST_TITLES.hires).filter((h) => h.Title === 'Linus Leaver')[0];
+    assert.equal(row.Process, 'Offboarding');
+    const tasks = sp.rows(LIST_TITLES.tasks).filter((t) => t.Process === 'Offboarding');
+    assert.equal(tasks.length, 1);
+    await clickButton('Add another departure');
+    await waitForText('Departure details');
+  });
+
   it('keeps the form and shows the problem when saving fails', async () => {
     const site = await siteWithHire();
     const { sp } = site;
@@ -292,11 +339,11 @@ describe('Hires', () => {
     assert.ok(hasText('Maya Manager'));
     assert.ok(hasText('Laptop, Monitor'));
 
-    await clickButton('Delete hire');
+    await clickButton('Delete');
     await waitFor(() => dialog(), 'confirm dialog');
     assert.ok(hasText('Delete Ada Lovelace?'));
     await click(within(dialog()!, 'button').filter((b) => b.textContent === 'Delete')[0]);
-    await waitForText('No hires have been submitted yet.');
+    await waitForText('No hires or departures have been submitted yet.');
     assert.equal(sp.rows(LIST_TITLES.hires).length, 0);
     assert.equal(sp.rows(LIST_TITLES.tasks).length, 0);
   });
@@ -326,10 +373,10 @@ describe('Hires', () => {
     await svc.submitHire(fields, hireValues(sp, { Title: 'Zed Zebra' }), []);
     await mount(svc, 'hires');
     await waitForText('Zed Zebra');
-    await setValue(document.querySelector<HTMLInputElement>('input[placeholder="Search hires"]')!, 'zebra');
+    await setValue(document.querySelector<HTMLInputElement>('input[placeholder="Search people"]')!, 'zebra');
     await waitForGone('Ada Lovelace');
     assert.ok(hasText('Zed Zebra'));
-    await setValue(document.querySelector<HTMLInputElement>('input[placeholder="Search hires"]')!, '');
+    await setValue(document.querySelector<HTMLInputElement>('input[placeholder="Search people"]')!, '');
     await clickTab('Complete');
     await waitFor(() => !hasText('Ada Lovelace'), 'in-progress hire to be hidden');
   });
@@ -371,7 +418,7 @@ describe('Admin', () => {
   it('adds an intake form question that then appears on the form', async () => {
     const { sp, svc } = await setUpSite();
     await mount(svc, 'admin');
-    await clickTab('Intake form');
+    await clickTab('Forms');
     await waitForText('Add question');
     await clickButton('Add question');
     await waitFor(() => dialog(), 'question dialog');
@@ -384,7 +431,7 @@ describe('Admin', () => {
     await waitForText('Shirt size');
     assert.ok(sp.list(LIST_TITLES.hires).fields.some((f) => f.name === 'ShirtSize' && f.type === 'Choice'));
 
-    await clickTab('New hire');
+    await clickTab('New request');
     await waitForText('New hire details');
     const select = await waitFor(() => byId<HTMLSelectElement>('onb-field-ShirtSize'), 'the new question');
     assert.deepEqual(within(select, 'option').map((o) => o.textContent), ['Select…', 'S', 'M', 'L']);
@@ -401,6 +448,8 @@ describe('Admin', () => {
     assert.ok(hasText('Onboarding Task Owners'));
     assert.ok(hasText('Site owners'));
     await clickButton('Email overdue reminders');
+    await waitForText('Send overdue reminders?');
+    await clickButton('Send');
     await waitForText('Reminders sent to 3 people');
   });
 
@@ -427,5 +476,30 @@ describe('theme', () => {
     });
     await waitForText('Ada Lovelace');
     await tick();
+  });
+});
+
+
+describe('People view with departures', () => {
+  it('labels departures and filters by kind', async () => {
+    const site = await siteWithHire();
+    const { sp, svc } = site;
+    await svc.saveTemplate(template({ title: 'Disable accounts', process: 'Offboarding', assignedTo: person(sp, 'Ian IT'), sortOrder: 10 }));
+    const fields = await svc.getFormFields(false, 'Offboarding');
+    await svc.submitHire(fields, {
+      Title: 'Linus Leaver', LastDay: '2027-03-05', Manager: person(sp, 'Maya Manager'), ReasonForLeaving: 'Resignation',
+    }, await svc.getTemplates(false, 'Offboarding'), undefined, 'Offboarding');
+    await mount(svc, 'hires');
+    await waitForText('Linus Leaver');
+    assert.ok(hasText('Ada Lovelace'));
+    assert.ok(hasText('Last day'));
+    assert.ok(hasText('Offboarding'));
+
+    await clickTab('Departures');
+    await waitForGone('Ada Lovelace');
+    assert.ok(hasText('Linus Leaver'));
+    await clickTab('New hires');
+    await waitForGone('Linus Leaver');
+    assert.ok(hasText('Ada Lovelace'));
   });
 });

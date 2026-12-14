@@ -23,7 +23,7 @@ import {
   tokens,
 } from '@fluentui/react-components';
 import { Add20Regular, ArrowDown20Regular, ArrowUp20Regular, Delete20Regular, Edit20Regular } from '@fluentui/react-icons';
-import { IFormField, ITaskTemplate } from '../models/types';
+import { IFormField, ITaskTemplate, PROCESS_INFO, ProcessType } from '../models/types';
 import { OnboardingService } from '../services/OnboardingService';
 import { PeoplePicker } from './shared/PeoplePicker';
 
@@ -49,15 +49,17 @@ const useStyles = makeStyles({
   checks: { display: 'flex', flexWrap: 'wrap', columnGap: tokens.spacingHorizontalL },
 });
 
-function describeRule(t: ITaskTemplate, fields: IFormField[]): string {
-  if (!t.conditionField || t.conditionValues.length === 0) return 'Every hire';
+function describeRule(t: ITaskTemplate, fields: IFormField[], process: ProcessType): string {
+  if (!t.conditionField || t.conditionValues.length === 0) return process === 'Offboarding' ? 'Every departure' : 'Every hire';
   const f = fields.filter((x) => x.fieldName === t.conditionField)[0];
   return `${f ? f.label : t.conditionField} is ${t.conditionValues.join(' or ')}`;
 }
 
-function describeDue(days: number): string {
-  if (days === 0) return 'on the start date';
-  return days < 0 ? `${-days} ${days === -1 ? 'day' : 'days'} before start` : `${days} ${days === 1 ? 'day' : 'days'} after start`;
+function describeDue(days: number, process: ProcessType): string {
+  const ref = process === 'Offboarding' ? 'the last day' : 'the start date';
+  const short = process === 'Offboarding' ? 'last day' : 'start';
+  if (days === 0) return `on ${ref}`;
+  return days < 0 ? `${-days} ${days === -1 ? 'day' : 'days'} before ${short}` : `${days} ${days === 1 ? 'day' : 'days'} after ${short}`;
 }
 
 const EMPTY: ITaskTemplate = {
@@ -65,6 +67,7 @@ const EMPTY: ITaskTemplate = {
   assignedTo: null,
   assignToManager: false,
   dueOffsetDays: 0,
+  businessDays: false,
   instructions: '',
   conditionField: '',
   conditionValues: [],
@@ -74,9 +77,13 @@ const EMPTY: ITaskTemplate = {
 
 export interface ITemplatesEditorProps {
   service: OnboardingService;
+  process: ProcessType;
 }
 
-export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service }) => {
+export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service, process }) => {
+  const info = PROCESS_INFO[process];
+  const who = process === 'Offboarding' ? "Employee's" : "Hire's";
+  const whoLower = process === 'Offboarding' ? "employee's" : "hire's";
   const styles = useStyles();
   const [templates, setTemplates] = React.useState<ITaskTemplate[] | null>(null);
   const [fields, setFields] = React.useState<IFormField[]>([]);
@@ -85,19 +92,20 @@ export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service }) =>
   const [saving, setSaving] = React.useState(false);
   const [formError, setFormError] = React.useState('');
   const [deleting, setDeleting] = React.useState<ITaskTemplate | null>(null);
+  const [notice, setNotice] = React.useState('');
 
   const load = React.useCallback(async (): Promise<void> => {
     try {
-      const [t, f] = await Promise.all([service.getTemplates(true), service.getFormFields(false)]);
+      const [t, f] = await Promise.all([service.getTemplates(true, process), service.getFormFields(false, process)]);
       setTemplates(t);
       setFields(f);
       setError('');
     } catch (e) {
       setError((e as Error).message);
     }
-  }, [service]);
+  }, [service, process]);
 
-  React.useEffect(() => { void load(); }, [load]);
+  React.useEffect(() => { setTemplates(null); setEditing(null); void load(); }, [load]);
 
   if (!templates) {
     return error ? <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar> : <Spinner label="Loading task templates…" />;
@@ -113,7 +121,7 @@ export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service }) =>
   const startAdd = (): void => {
     const next = templates.reduce((m, t) => Math.max(m, t.sortOrder), 0) + 10;
     setFormError('');
-    setEditing({ ...EMPTY, sortOrder: next });
+    setEditing({ ...EMPTY, process, sortOrder: next });
   };
 
   const save = async (): Promise<void> => {
@@ -123,7 +131,7 @@ export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service }) =>
     setSaving(true);
     setFormError('');
     try {
-      await service.saveTemplate({ ...editing, title: editing.title.trim() });
+      await service.saveTemplate({ ...editing, process, title: editing.title.trim() });
       setEditing(null);
       await load();
     } catch (e) {
@@ -161,21 +169,31 @@ export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service }) =>
   return (
     <div className={styles.root}>
       <Text className={styles.intro}>
-        Each template becomes one task when a hire is submitted.  Add a rule to create a task only for some hires, such as when Department is IT.
+        Each template becomes one task when a {info.person} is submitted.  Add a rule to create a task only for some of them, such as when Department is IT.
         Changing a template does not change tasks that were already created.
       </Text>
       {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
-      <div><Button appearance="primary" icon={<Add20Regular />} onClick={startAdd}>Add task template</Button></div>
+      {notice && <MessageBar intent="success"><MessageBarBody>{notice}</MessageBarBody></MessageBar>}
+      <div style={{ display: 'flex', columnGap: tokens.spacingHorizontalM }}>
+        <Button appearance="primary" icon={<Add20Regular />} onClick={startAdd}>Add task template</Button>
+        <Button onClick={() => {
+          const from: ProcessType = process === 'Onboarding' ? 'Offboarding' : 'Onboarding';
+          service.copyTemplates(from, process).then(
+            (n) => { setNotice(`Copied ${n} ${n === 1 ? 'template' : 'templates'} from ${from.toLowerCase()}.  Check the assignees and rules.`); void load(); },
+            (e: Error) => setError(e.message)
+          );
+        }}>Copy from {process === 'Onboarding' ? 'offboarding' : 'onboarding'}</Button>
+      </div>
 
-      {templates.length === 0 && <Text className={styles.muted}>No templates yet.  Add one to start creating tasks for new hires.</Text>}
+      {templates.length === 0 && <Text className={styles.muted}>No {info.word} templates yet.  Add one to start creating tasks.</Text>}
       {templates.map((t, i) => (
         <div key={t.id} className={styles.row}>
           <div className={styles.rowMain}>
             <Text weight="semibold">{t.title}</Text>{' '}
             {!t.active && <Badge appearance="tint" color="subtle" size="small">Inactive</Badge>}
             <Text block size={200} className={styles.muted}>
-              {t.assignToManager ? (t.assignedTo ? `Hire's manager (otherwise ${t.assignedTo.title})` : 'Hire\'s manager') : t.assignedTo ? t.assignedTo.title : 'No assignee'}
-              {' · '}{describeDue(t.dueOffsetDays)}{' · '}{describeRule(t, fields)}
+              {t.assignToManager ? (t.assignedTo ? `${who} manager (otherwise ${t.assignedTo.title})` : `${who} manager`) : t.assignedTo ? t.assignedTo.title : 'No assignee'}
+              {' · '}{describeDue(t.dueOffsetDays, process)}{' · '}{describeRule(t, fields, process)}
             </Text>
           </div>
           <div className={styles.rowActions}>
@@ -201,20 +219,21 @@ export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service }) =>
                   <PeoplePicker service={service} value={editing.assignedTo} onChange={(p) => setEditing({ ...editing, assignedTo: p })} />
                 </Field>
                 <Switch
-                  label="Give the task to the hire's manager instead"
+                  label={`Give the task to the ${whoLower} manager instead`}
                   checked={editing.assignToManager}
                   onChange={(_e, d) => setEditing({ ...editing, assignToManager: !!d.checked })}
                 />
                 <div className={styles.twoCol}>
-                  <Field label="Due (days from start date)" hint="Use a negative number for before the start date.">
+                  <Field label={`Due (days from ${info.dateLabel.toLowerCase()})`} hint={`Use a negative number for before the ${info.dateLabel.toLowerCase()}.`}>
                     <Input type="number" value={String(editing.dueOffsetDays)} onChange={(_e, d) => setEditing({ ...editing, dueOffsetDays: d.value === '' || d.value === '-' ? 0 : Math.round(Number(d.value)) })} />
                   </Field>
+                  <Switch label="Count weekdays only" checked={!!editing.businessDays} onChange={(_e, d) => setEditing({ ...editing, businessDays: !!d.checked })} />
                   <Field label="Only create this task when…">
                     <Select
                       value={editing.conditionField}
                       onChange={(_e, d) => setEditing({ ...editing, conditionField: d.value, conditionValues: [] })}
                     >
-                      <option value="">Always (every hire)</option>
+                      <option value="">{process === 'Offboarding' ? 'Always (every departure)' : 'Always (every hire)'}</option>
                       {ruleFields.map((f) => <option key={f.fieldName} value={f.fieldName}>{f.label} is…</option>)}
                     </Select>
                   </Field>

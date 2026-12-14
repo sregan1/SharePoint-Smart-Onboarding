@@ -22,7 +22,7 @@ import {
   tokens,
 } from '@fluentui/react-components';
 import { Add20Regular, ArrowDown20Regular, ArrowUp20Regular, Edit20Regular } from '@fluentui/react-icons';
-import { FIELD_TYPE_LABELS, FieldType, IFormField } from '../models/types';
+import { FIELD_TYPE_LABELS, FieldType, IFormField, PROCESS_INFO, ProcessType } from '../models/types';
 import { OnboardingService } from '../services/OnboardingService';
 
 const useStyles = makeStyles({
@@ -60,9 +60,11 @@ const EMPTY: IFormField = {
 
 export interface IFormFieldsEditorProps {
   service: OnboardingService;
+  process: ProcessType;
 }
 
-export const FormFieldsEditor: React.FC<IFormFieldsEditorProps> = ({ service }) => {
+export const FormFieldsEditor: React.FC<IFormFieldsEditorProps> = ({ service, process }) => {
+  const info = PROCESS_INFO[process];
   const styles = useStyles();
   const [fields, setFields] = React.useState<IFormField[] | null>(null);
   const [error, setError] = React.useState('');
@@ -73,17 +75,17 @@ export const FormFieldsEditor: React.FC<IFormFieldsEditorProps> = ({ service }) 
 
   const load = React.useCallback(async (): Promise<void> => {
     try {
-      setFields(await service.getFormFields(true));
+      setFields(await service.getFormFields(true, process));
       setError('');
     } catch (e) {
       setError((e as Error).message);
     }
-  }, [service]);
+  }, [service, process]);
 
-  React.useEffect(() => { void load(); }, [load]);
+  React.useEffect(() => { setFields(null); setEditing(null); void load(); }, [load]);
 
   if (!fields) {
-    return error ? <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar> : <Spinner label="Loading the intake form…" />;
+    return error ? <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar> : <Spinner label="Loading the form…" />;
   }
 
   const open = (f: IFormField): void => {
@@ -94,7 +96,7 @@ export const FormFieldsEditor: React.FC<IFormFieldsEditorProps> = ({ service }) 
 
   const startAdd = (): void => {
     const next = fields.reduce((m, f) => Math.max(m, f.sortOrder), 0) + 10;
-    open({ ...EMPTY, sortOrder: next });
+    open({ ...EMPTY, process, sortOrder: next });
   };
 
   const save = async (): Promise<void> => {
@@ -106,7 +108,7 @@ export const FormFieldsEditor: React.FC<IFormFieldsEditorProps> = ({ service }) 
       setFormError('Enter at least one choice, one per line.');
       return;
     }
-    const draft: IFormField = { ...editing, label, choices: editing.type === 'Choice' || editing.type === 'MultiChoice' ? choices : [] };
+    const draft: IFormField = { ...editing, process, label, choices: editing.type === 'Choice' || editing.type === 'MultiChoice' ? choices : [] };
     setSaving(true);
     setFormError('');
     try {
@@ -140,8 +142,8 @@ export const FormFieldsEditor: React.FC<IFormFieldsEditorProps> = ({ service }) 
   return (
     <div className={styles.root}>
       <Text className={styles.intro}>
-        These are the questions on the New hire form.  Adding a question also adds a column to the Onboarding Hires list.  Questions that are turned off
-        stay out of the form but keep any answers already collected.  The name, start date and manager questions are used to build tasks, so they can be renamed but not turned off.
+        These are the questions on the {process === 'Offboarding' ? 'Departure' : 'New hire'} form.  Adding a question also adds a column to the Onboarding Hires list.  Questions that are turned off
+        stay out of the form but keep any answers already collected.  The name, {info.dateLabel.toLowerCase()} and manager questions are used to build tasks, so they can be renamed but not turned off.
       </Text>
       {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
       <div><Button appearance="primary" icon={<Add20Regular />} onClick={startAdd}>Add question</Button></div>

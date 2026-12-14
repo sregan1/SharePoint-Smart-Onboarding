@@ -66,7 +66,7 @@ export const SetupPanel: React.FC<ISetupPanelProps> = ({ service, status, onDone
       <Text as="h3" size={500} weight="semibold">{firstRun ? 'Set up Smart Onboarding' : 'Setup status'}</Text>
       {firstRun && (
         <Text>
-          Smart Onboarding keeps everything in four lists on this site.  Setup creates them, adds a starter intake form and creates
+          Smart Onboarding keeps everything in four lists on this site.  Setup creates them, adds starter new hire and departure forms and creates
           two permission groups ("{GROUP_SUBMITTERS}" and "{GROUP_TASK_OWNERS}").  It only needs to run once, and is safe to run again.
         </Text>
       )}

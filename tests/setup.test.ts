@@ -126,7 +126,7 @@ describe('permissions', () => {
     const own = taskOwnersGroup(sp);
     const layout = (title: string): string => sp.list(title).assignments.map((a) => `${a.principal}:${a.role}`).sort().join(',');
     const expect = (pairs: [number, number][]): string => pairs.map(([p, r]) => `${p}:${r}`).sort().join(',');
-    assert.equal(layout(LIST_TITLES.hires), expect([[owners, ROLE_FULL], [sub, ROLE_CONTRIBUTOR], [own, ROLE_READER]]));
+    assert.equal(layout(LIST_TITLES.hires), expect([[owners, ROLE_FULL], [sub, ROLE_CONTRIBUTOR]]));
     assert.equal(layout(LIST_TITLES.tasks), expect([[owners, ROLE_FULL], [sub, ROLE_CONTRIBUTOR], [own, ROLE_CONTRIBUTOR]]));
     assert.equal(layout(LIST_TITLES.templates), expect([[owners, ROLE_FULL], [sub, ROLE_READER]]));
     assert.equal(layout(LIST_TITLES.fields), expect([[owners, ROLE_FULL], [sub, ROLE_READER], [own, ROLE_READER]]));
@@ -141,7 +141,7 @@ describe('permissions', () => {
     assert.ok(hires.assignments.some((a) => a.principal === 999));
     await svc.applyPermissions(true, () => undefined);
     assert.ok(!hires.assignments.some((a) => a.principal === 999));
-    assert.equal(hires.assignments.length, 3);
+    assert.equal(hires.assignments.length, 2);
   });
 
   it('gives each role the right effective rights', async () => {
@@ -157,7 +157,7 @@ describe('permissions', () => {
     assert.deepEqual(submitter, { isAdmin: false, canSubmitHires: true, canViewHires: true, canDeleteHires: true, canWorkTasks: true, canViewTemplates: true });
 
     const owner2 = await asUser(site, sp.user('Ian IT').id, [own]).getRights();
-    assert.deepEqual(owner2, { isAdmin: false, canSubmitHires: false, canViewHires: true, canDeleteHires: false, canWorkTasks: true, canViewTemplates: false });
+    assert.deepEqual(owner2, { isAdmin: false, canSubmitHires: false, canViewHires: false, canDeleteHires: false, canWorkTasks: true, canViewTemplates: false });
 
     const nobody = await asUser(site, sp.user('Maya Manager').id, []).getRights();
     assert.deepEqual(nobody, { isAdmin: false, canSubmitHires: false, canViewHires: false, canDeleteHires: false, canWorkTasks: false, canViewTemplates: false });

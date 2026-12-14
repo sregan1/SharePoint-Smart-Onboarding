@@ -36,6 +36,20 @@ export function addDays(value: string, days: number): string {
   return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 }
 
+/** Moves by weekdays, skipping Saturdays and Sundays.  Zero stays on the same date. */
+export function addBusinessDays(value: string, days: number): string {
+  const d = parseDateOnly(value);
+  if (!d) return '';
+  const step = days < 0 ? -1 : 1;
+  let left = Math.abs(days);
+  while (left > 0) {
+    d.setDate(d.getDate() + step);
+    const wd = d.getDay();
+    if (wd !== 0 && wd !== 6) left--;
+  }
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+}
+
 export function todayDateOnly(): string {
   const d = new Date();
   return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());

@@ -1,6 +1,7 @@
 import { WebPartContext } from '@microsoft/sp-webpart-base';
 import { SPHttpClient, SPHttpClientResponse } from '@microsoft/sp-http';
 import {
+  DEFAULT_PROCESS,
   FieldType,
   FieldValue,
   IFormField,
@@ -13,12 +14,17 @@ import {
   ITaskTemplate,
   IUserRights,
   ListKey,
+  PROCESS_INFO,
+  ProcessType,
   TaskStatus,
 } from '../models/types';
 import { fromSharePointDate, toSharePointDate, describeDue, formatDate, daysFromToday, todayDateOnly } from '../utils/dateUtils';
 import {
+  LAST_DAY_FIELD,
   MANAGER_FIELD,
   START_DATE_FIELD,
+  dateFieldFor,
+  computeDueDate,
   makeInternalName,
   planTasks,
 } from '../utils/taskRules';
@@ -35,10 +41,10 @@ export const LIST_TITLES: Record<ListKey, string> = {
 };
 
 const LIST_DESCRIPTIONS: Record<ListKey, string> = {
-  hires: 'New hires submitted through Smart Onboarding.',
-  tasks: 'Onboarding tasks created for each new hire.',
-  templates: 'Templates that decide which tasks are created for a new hire.',
-  fields: 'The questions on the new hire intake form.',
+  hires: 'New hires and departures submitted through Smart Onboarding.',
+  tasks: 'Onboarding and offboarding tasks created for each request.',
+  templates: 'Templates that decide which tasks are created for each kind of request.',
+  fields: 'The questions on the onboarding and offboarding forms.',
 };
 
 export const GROUP_SUBMITTERS = 'Onboarding Submitters';
@@ -74,6 +80,16 @@ function odataString(s: string): string {
 function toPerson(raw: any): IPerson | null {
   if (!raw || raw.Id === null || raw.Id === undefined) return null;
   return { id: raw.Id, title: raw.Title || '', email: raw.EMail || '' };
+}
+
+/** Rows made before offboarding existed have no process; they are onboarding. */
+function toProcess(raw: unknown): ProcessType {
+  return raw === 'Offboarding' ? 'Offboarding' : DEFAULT_PROCESS;
+}
+
+/** Marks a column as indexed so lookups on it keep working once the list passes 5,000 items. */
+function indexed(xml: string): string {
+  return xml.replace('<Field ', '<Field Indexed="TRUE" ');
 }
 
 function htmlEscape(s: string): string {
@@ -130,26 +146,40 @@ export function formFieldXml(f: IFormField): string {
   }
 }
 
+const PROCESS_COLUMN: IColumnDef = {
+  name: 'Process',
+  xml: () => choiceXml('Process', 'Process', ['Onboarding', 'Offboarding'], false, 'Onboarding'),
+};
+
 const HIRES_SYSTEM_COLUMNS: IColumnDef[] = [
+  PROCESS_COLUMN,
   { name: 'TasksGenerated', xml: () => boolXml('TasksGenerated', 'Tasks generated', false) },
 ];
 
 const TASK_COLUMNS: IColumnDef[] = [
-  { name: 'Hire', xml: (c) => `<Field Type="Lookup" DisplayName="Hire" Name="Hire" StaticName="Hire" List="{${c.hiresListId}}" ShowField="Title" />` },
-  { name: 'AssignedTo', xml: () => personXml('AssignedTo', 'Assigned to') },
-  { name: 'HireStartDate', xml: () => dateXml('HireStartDate', 'Hire start date') },
-  { name: 'DueDate', xml: () => dateXml('DueDate', 'Due date') },
+  { name: 'Process', xml: () => indexed(PROCESS_COLUMN.xml({ hiresListId: '' })) },
+  // Deleting a request in SharePoint also deletes its tasks.
+  { name: 'Hire', xml: (c) => `<Field Type="Lookup" DisplayName="Hire" Name="Hire" StaticName="Hire" List="{${c.hiresListId}}" ShowField="Title" Indexed="TRUE" RelationshipDeleteBehavior="Cascade" />` },
+  // The person's name is copied onto each task so task owners never need to read the Hires list.
+  { name: 'HireName', xml: () => textXml('HireName', 'Person name') },
+  { name: 'AssignedTo', xml: () => indexed(personXml('AssignedTo', 'Assigned to')) },
+  { name: 'HireStartDate', xml: () => dateXml('HireStartDate', 'Start date or last day') },
+  { name: 'DueDate', xml: () => indexed(dateXml('DueDate', 'Due date')) },
   { name: 'TaskStatus', xml: () => choiceXml('TaskStatus', 'Task status', ['Not started', 'In progress', 'Complete'], false, 'Not started') },
   { name: 'Instructions', xml: () => noteXml('Instructions', 'Instructions') },
   { name: 'CompletedDate', xml: () => dateXml('CompletedDate', 'Completed date', false) },
   { name: 'CompletedBy', xml: () => personXml('CompletedBy', 'Completed by') },
   { name: 'TemplateId', xml: () => numberXml('TemplateId', 'Template ID') },
+  { name: 'LastReminded', xml: () => dateXml('LastReminded', 'Last reminded') },
+  { name: 'NotifyOnDone', xml: () => textXml('NotifyOnDone', 'Notify when all done', 'MaxLength="255"') },
 ];
 
 const TEMPLATE_COLUMNS: IColumnDef[] = [
+  PROCESS_COLUMN,
   { name: 'AssignedTo', xml: () => personXml('AssignedTo', 'Assigned to') },
   { name: 'AssignToManager', xml: () => boolXml('AssignToManager', 'Assign to hire’s manager', false) },
-  { name: 'DueOffsetDays', xml: () => numberXml('DueOffsetDays', 'Due (days from start date)') },
+  { name: 'DueOffsetDays', xml: () => numberXml('DueOffsetDays', 'Due (days from start date or last day)') },
+  { name: 'BusinessDays', xml: () => boolXml('BusinessDays', 'Count weekdays only', false) },
   { name: 'Instructions', xml: () => noteXml('Instructions', 'Instructions') },
   { name: 'ConditionField', xml: () => textXml('ConditionField', 'Condition field') },
   { name: 'ConditionValue', xml: () => textXml('ConditionValue', 'Condition values', 'MaxLength="255"') },
@@ -158,6 +188,7 @@ const TEMPLATE_COLUMNS: IColumnDef[] = [
 ];
 
 const FIELD_LIST_COLUMNS: IColumnDef[] = [
+  PROCESS_COLUMN,
   { name: 'FieldName', xml: () => textXml('FieldName', 'Column name') },
   { name: 'FieldType', xml: () => choiceXml('FieldType', 'Field type', ['Text', 'Note', 'Choice', 'MultiChoice', 'Date', 'Person', 'YesNo', 'Number'], false, 'Text') },
   { name: 'Choices', xml: () => noteXml('Choices', 'Choices') },
@@ -168,8 +199,24 @@ const FIELD_LIST_COLUMNS: IColumnDef[] = [
   { name: 'IsCore', xml: () => boolXml('IsCore', 'Core field', false) },
 ];
 
+/** Starter task templates.  They go to the person's manager; admins can reassign them. */
+const STARTER_TEMPLATES: ITaskTemplate[] = ([
+  { title: 'Welcome call and first-week plan', dueOffsetDays: -2, conditionField: '', conditionValues: [], instructions: 'Reach out before day one and share the plan for the first week.' },
+  { title: 'Order laptop and equipment', dueOffsetDays: -7, conditionField: 'EquipmentNeeded', conditionValues: ['Laptop', 'Monitor', 'Phone', 'Headset'], instructions: 'Reassign this task to IT or your purchasing contact.' },
+  { title: 'Create accounts and email', dueOffsetDays: -5, conditionField: '', conditionValues: [], instructions: 'Reassign this task to IT.' },
+  { title: 'Issue badge or key card', dueOffsetDays: -3, conditionField: 'EquipmentNeeded', conditionValues: ['Badge or key card'], instructions: 'Reassign this task to facilities.' },
+  { title: '30-day check-in', dueOffsetDays: 30, conditionField: '', conditionValues: [], instructions: '' },
+] as Partial<ITaskTemplate>[]).map((t, i) => ({ assignedTo: null, assignToManager: true, active: true, sortOrder: (i + 1) * 10, process: 'Onboarding' as ProcessType, ...t } as ITaskTemplate));
+
+const STARTER_OFFBOARDING_TEMPLATES: ITaskTemplate[] = ([
+  { title: 'Hand over work and files', dueOffsetDays: -5, conditionField: '', conditionValues: [], instructions: '' },
+  { title: 'Hold exit interview', dueOffsetDays: -2, conditionField: 'ExitInterview', conditionValues: ['Yes'], instructions: 'Reassign this task to HR.' },
+  { title: 'Collect equipment', dueOffsetDays: 0, conditionField: 'EquipmentToReturn', conditionValues: ['Laptop', 'Monitor', 'Phone', 'Headset', 'Badge or key card'], instructions: 'Reassign this task to IT or facilities.' },
+  { title: 'Disable accounts and revoke access', dueOffsetDays: 0, conditionField: '', conditionValues: [], instructions: 'Reassign this task to IT.' },
+] as Partial<ITaskTemplate>[]).map((t, i) => ({ assignedTo: null, assignToManager: true, active: true, sortOrder: (i + 1) * 10, process: 'Offboarding' as ProcessType, ...t } as ITaskTemplate));
+
 /** The questions a fresh install starts with.  Admins can change all but the core ones. */
-const DEFAULT_FORM_FIELDS: IFormField[] = [
+const DEFAULT_FORM_FIELDS: IFormField[] = ([
   { label: 'Full name', fieldName: 'Title', type: 'Text', choices: [], required: true, helpText: '', sortOrder: 10, active: true, isCore: true },
   { label: 'Start date', fieldName: START_DATE_FIELD, type: 'Date', choices: [], required: true, helpText: 'Task due dates are counted from this date.', sortOrder: 20, active: true, isCore: true },
   { label: 'Job title', fieldName: 'JobTitle', type: 'Text', choices: [], required: true, helpText: '', sortOrder: 30, active: true, isCore: false },
@@ -180,7 +227,21 @@ const DEFAULT_FORM_FIELDS: IFormField[] = [
   { label: 'Personal email', fieldName: 'PersonalEmail', type: 'Text', choices: [], required: false, helpText: 'Used before the work account exists.', sortOrder: 80, active: true, isCore: false },
   { label: 'Equipment needed', fieldName: 'EquipmentNeeded', type: 'MultiChoice', choices: ['Laptop', 'Monitor', 'Phone', 'Headset', 'Badge or key card'], required: false, helpText: '', sortOrder: 90, active: true, isCore: false },
   { label: 'Notes', fieldName: 'Notes', type: 'Note', choices: [], required: false, helpText: '', sortOrder: 100, active: true, isCore: false },
-];
+] as IFormField[]).map((f) => ({ ...f, process: 'Onboarding' as ProcessType }));
+
+/** The departure form.  Job title, department, manager and notes share their columns with the onboarding form. */
+const DEFAULT_OFFBOARDING_FIELDS: IFormField[] = ([
+  { label: 'Full name', fieldName: 'Title', type: 'Text', choices: [], required: true, helpText: '', sortOrder: 10, active: true, isCore: true },
+  { label: 'Last day', fieldName: LAST_DAY_FIELD, type: 'Date', choices: [], required: true, helpText: 'Task due dates are counted from this date.', sortOrder: 20, active: true, isCore: true },
+  { label: 'Job title', fieldName: 'JobTitle', type: 'Text', choices: [], required: false, helpText: '', sortOrder: 30, active: true, isCore: false },
+  { label: 'Department', fieldName: 'Department', type: 'Choice', choices: ['Clinical', 'Finance', 'HR', 'IT', 'Legal', 'Operations', 'Research', 'Sales'], required: false, helpText: '', sortOrder: 40, active: true, isCore: false },
+  { label: 'Manager', fieldName: MANAGER_FIELD, type: 'Person', choices: [], required: true, helpText: 'Tasks can be assigned to the manager.', sortOrder: 50, active: true, isCore: true },
+  { label: 'Reason for leaving', fieldName: 'ReasonForLeaving', type: 'Choice', choices: ['Resignation', 'Termination', 'Retirement', 'End of contract', 'Layoff', 'Other'], required: true, helpText: '', sortOrder: 60, active: true, isCore: false },
+  { label: 'Equipment to return', fieldName: 'EquipmentToReturn', type: 'MultiChoice', choices: ['Laptop', 'Monitor', 'Phone', 'Headset', 'Badge or key card'], required: false, helpText: '', sortOrder: 70, active: true, isCore: false },
+  { label: 'Exit interview needed', fieldName: 'ExitInterview', type: 'YesNo', choices: [], required: false, helpText: '', sortOrder: 80, active: true, isCore: false },
+  { label: 'Forward email to', fieldName: 'ForwardEmailTo', type: 'Person', choices: [], required: false, helpText: 'Who should receive their email after they leave.', sortOrder: 90, active: true, isCore: false },
+  { label: 'Notes', fieldName: 'Notes', type: 'Note', choices: [], required: false, helpText: '', sortOrder: 100, active: true, isCore: false },
+] as IFormField[]).map((f) => ({ ...f, process: 'Offboarding' as ProcessType }));
 
 // ---------------------------------------------------------------------------------------------
 // Service
@@ -278,18 +339,14 @@ export class OnboardingService {
 
   public async getSetupStatus(): Promise<ISetupStatus> {
     const keys: ListKey[] = ['hires', 'tasks', 'templates', 'fields'];
-    const lists: IListStatus[] = [];
-    for (const key of keys) {
+    const lists: IListStatus[] = await Promise.all(keys.map(async (key): Promise<IListStatus> => {
       const res = await this.send('GET', `${this.web}${this.listPath(key)}/fields?$select=InternalName`);
-      if (res.status === 404) {
-        lists.push({ key, title: LIST_TITLES[key], exists: false, missingColumns: [] });
-        continue;
-      }
+      if (res.status === 404) return { key, title: LIST_TITLES[key], exists: false, missingColumns: [] };
       if (!res.ok) await this.fail(res, 'Checking ' + LIST_TITLES[key]);
       const names = ((await res.json()).value as any[]).map((f) => f.InternalName as string);
       const required = this.requiredColumns(key).filter((n) => names.indexOf(n) < 0);
-      lists.push({ key, title: LIST_TITLES[key], exists: true, missingColumns: required });
-    }
+      return { key, title: LIST_TITLES[key], exists: true, missingColumns: required };
+    }));
     return { lists, ready: lists.every((l) => l.exists && l.missingColumns.length === 0) };
   }
 
@@ -368,15 +425,17 @@ export class OnboardingService {
 
   // --------------------------------------------------------------------------- form fields
 
-  public async getFormFields(includeInactive = false): Promise<IFormField[]> {
+  /** The questions for one kind of request, or for both with `'all'` (used to read every hire's answers). */
+  public async getFormFields(includeInactive = false, process: ProcessType | 'all' = DEFAULT_PROCESS): Promise<IFormField[]> {
     const filter = includeInactive ? '' : '&$filter=IsActive eq 1';
-    const items = await this.getAll<any>(`${this.listPath('fields')}/items?$select=Id,Title,FieldName,FieldType,Choices,IsRequired,HelpText,SortOrder,IsActive,IsCore&$orderby=SortOrder asc,Id asc&$top=500${filter}`);
-    return items.map((i) => this.mapFormField(i));
+    const items = await this.getAll<any>(`${this.listPath('fields')}/items?$select=Id,Title,Process,FieldName,FieldType,Choices,IsRequired,HelpText,SortOrder,IsActive,IsCore&$orderby=SortOrder asc,Id asc&$top=500${filter}`);
+    return items.map((i) => this.mapFormField(i)).filter((f) => process === 'all' || f.process === process);
   }
 
   private mapFormField(i: any): IFormField {
     return {
       id: i.Id,
+      process: toProcess(i.Process),
       label: i.Title || '',
       fieldName: i.FieldName || '',
       type: (i.FieldType || 'Text') as FieldType,
@@ -392,6 +451,7 @@ export class OnboardingService {
   private formFieldBody(f: IFormField): Record<string, unknown> {
     return {
       Title: f.label,
+      Process: f.process || DEFAULT_PROCESS,
       FieldName: f.fieldName,
       FieldType: f.type,
       Choices: f.choices.join('\n'),
@@ -437,7 +497,19 @@ export class OnboardingService {
       if (field.type === 'Choice' || field.type === 'MultiChoice') {
         body.Choices = { __metadata: { type: 'Collection(Edm.String)' }, results: field.choices };
       }
-      await this.post(`${this.listPath('hires')}/fields/getbyinternalnameortitle('${odataString(field.fieldName)}')`, body, 'verbose', { 'X-HTTP-Method': 'MERGE', 'IF-MATCH': '*' });
+      try {
+        await this.post(`${this.listPath('hires')}/fields/getbyinternalnameortitle('${odataString(field.fieldName)}')`, body, 'verbose', { 'X-HTTP-Method': 'MERGE', 'IF-MATCH': '*' });
+      } catch (e) {
+        if ((e as any).status === 400) {
+          throw new Error(`"${field.label}" could not be saved.  Another column on the Hires list may already use that name, so try a different label.`);
+        }
+        throw e;
+      }
+      if (field.type === 'Choice' || field.type === 'MultiChoice') {
+        // The other form may use the same column (Department, for example); keep its choice list in step.
+        const others = (await this.getFormFields(true, 'all')).filter((o) => o.fieldName === field.fieldName && o.id !== field.id);
+        for (const o of others) await this.mergeItem('fields', o.id as number, { Choices: field.choices.join('\n') });
+      }
     }
   }
 
@@ -457,15 +529,17 @@ export class OnboardingService {
 
   // ------------------------------------------------------------------------------ templates
 
-  public async getTemplates(includeInactive = true): Promise<ITaskTemplate[]> {
+  public async getTemplates(includeInactive = true, process: ProcessType | 'all' = DEFAULT_PROCESS): Promise<ITaskTemplate[]> {
     const filter = includeInactive ? '' : '&$filter=IsActive eq 1';
-    const items = await this.getAll<any>(`${this.listPath('templates')}/items?$select=Id,Title,AssignedTo/Id,AssignedTo/Title,AssignedTo/EMail,AssignToManager,DueOffsetDays,Instructions,ConditionField,ConditionValue,IsActive,SortOrder&$expand=AssignedTo&$orderby=SortOrder asc,Id asc&$top=500${filter}`);
-    return items.map((i) => ({
+    const items = await this.getAll<any>(`${this.listPath('templates')}/items?$select=Id,Title,Process,AssignedTo/Id,AssignedTo/Title,AssignedTo/EMail,AssignToManager,DueOffsetDays,BusinessDays,Instructions,ConditionField,ConditionValue,IsActive,SortOrder&$expand=AssignedTo&$orderby=SortOrder asc,Id asc&$top=500${filter}`);
+    return items.filter((i) => process === 'all' || toProcess(i.Process) === process).map((i) => ({
       id: i.Id,
+      process: toProcess(i.Process),
       title: i.Title || '',
       assignedTo: toPerson(i.AssignedTo),
       assignToManager: !!i.AssignToManager,
       dueOffsetDays: Number(i.DueOffsetDays) || 0,
+      businessDays: !!i.BusinessDays,
       instructions: i.Instructions || '',
       conditionField: i.ConditionField || '',
       conditionValues: String(i.ConditionValue || '').split('|').map((s) => s.trim()).filter(Boolean),
@@ -478,9 +552,11 @@ export class OnboardingService {
     const person = t.assignedTo ? await this.ensureUser(t.assignedTo) : null;
     const body: Record<string, unknown> = {
       Title: t.title,
+      Process: t.process || DEFAULT_PROCESS,
       AssignedToId: person ? person.id : null,
       AssignToManager: t.assignToManager,
       DueOffsetDays: t.dueOffsetDays,
+      BusinessDays: !!t.businessDays,
       Instructions: t.instructions,
       ConditionField: t.conditionField,
       ConditionValue: t.conditionValues.join('|'),
@@ -502,10 +578,12 @@ export class OnboardingService {
   // --------------------------------------------------------------------------------- hires
 
   private hireSelect(fields: IFormField[]): { select: string; expand: string } {
-    const select = ['Id', 'Title', 'TasksGenerated', 'Created', 'Author/Title'];
+    const select = ['Id', 'Title', 'Process', 'TasksGenerated', 'Created', 'Author/Title'];
     const expand = ['Author'];
+    const seen: Record<string, boolean> = {};
     fields.forEach((f) => {
-      if (f.fieldName === 'Title') return;
+      if (f.fieldName === 'Title' || seen[f.fieldName]) return;
+      seen[f.fieldName] = true; // both forms can share a column
       if (f.type === 'Person') {
         select.push(`${f.fieldName}/Id`, `${f.fieldName}/Title`, `${f.fieldName}/EMail`);
         expand.push(f.fieldName);
@@ -543,6 +621,7 @@ export class OnboardingService {
     values.Title = i.Title || '';
     return {
       id: i.Id,
+      process: toProcess(i.Process),
       name: i.Title || '',
       values,
       tasksGenerated: !!i.TasksGenerated,
@@ -551,11 +630,11 @@ export class OnboardingService {
     };
   }
 
-  /** `fields` should include inactive questions so older answers still display. */
-  public async getHires(fields: IFormField[]): Promise<IHire[]> {
+  /** `fields` should include inactive questions so older answers still display.  Returns both kinds unless `process` is given. */
+  public async getHires(fields: IFormField[], process?: ProcessType): Promise<IHire[]> {
     const { select, expand } = this.hireSelect(fields);
     const items = await this.getAll<any>(`${this.listPath('hires')}/items?$select=${select}&$expand=${expand}&$orderby=Created desc&$top=500`);
-    return items.map((i) => this.mapHire(i, fields));
+    return items.map((i) => this.mapHire(i, fields)).filter((h) => !process || h.process === process);
   }
 
   public async getHire(id: number, fields: IFormField[]): Promise<IHire> {
@@ -567,6 +646,7 @@ export class OnboardingService {
   private async hireBody(fields: IFormField[], values: Record<string, FieldValue>): Promise<Record<string, unknown>> {
     const body: Record<string, unknown> = {};
     for (const f of fields) {
+      if (f.fieldName in body || f.fieldName + 'Id' in body) continue;
       const v = values[f.fieldName];
       switch (f.type) {
         case 'Person': {
@@ -608,14 +688,24 @@ export class OnboardingService {
     fields: IFormField[],
     values: Record<string, FieldValue>,
     templates: ITaskTemplate[],
-    onProgress?: (message: string) => void
+    onProgress?: (message: string) => void,
+    process?: ProcessType
   ): Promise<{ hire: IHire; result: IGenerateResult }> {
     const progress = onProgress || ((): void => undefined);
-    progress('Saving the new hire…');
+    const kind = process || (fields[0] && fields[0].process) || DEFAULT_PROCESS;
+    progress(kind === 'Offboarding' ? 'Saving the departure…' : 'Saving the new hire…');
     const body = await this.hireBody(fields.filter((f) => f.active), values);
+    body.Process = kind;
     const created = await this.post(`${this.listPath('hires')}/items`, body);
     const hire = await this.getHire(created.Id, fields);
-    const result = await this.generateTasks(hire, fields, templates, progress);
+    let result: IGenerateResult;
+    try {
+      result = await this.generateTasks(hire, fields, templates, progress);
+    } catch (e) {
+      const err = new Error(`${hire.name} was saved, but creating the tasks failed: ${(e as Error).message}`);
+      (err as any).hireSaved = true;
+      throw err;
+    }
     // generateTasks sets the flag on the saved item; reflect that on the copy we hand back.
     return { hire: { ...hire, tasksGenerated: result.skipped.length === 0 }, result };
   }
@@ -631,11 +721,15 @@ export class OnboardingService {
     onProgress?: (message: string) => void
   ): Promise<IGenerateResult> {
     const progress = onProgress || ((): void => undefined);
-    const planned = planTasks(templates, hire.values, fields);
+    const planned = planTasks(templates, hire.values, fields, hire.process);
     const existing = await this.getTasks({ hireId: hire.id });
     const have: Record<number, boolean> = {};
     existing.forEach((t) => { have[t.templateId] = true; });
-    const startDate = typeof hire.values[START_DATE_FIELD] === 'string' ? (hire.values[START_DATE_FIELD] as string) : '';
+    const startDate = this.referenceDate(hire);
+    const manager = hire.values[MANAGER_FIELD];
+    const me = await this.getCurrentUser();
+    const notify = [manager && typeof manager === 'object' && !Array.isArray(manager) ? (manager as IPerson).email : '', me.email]
+      .filter((e, i, all) => !!e && all.indexOf(e) === i).join(';').slice(0, 255);
 
     const result: IGenerateResult = { created: [], alreadyExisting: 0, skipped: [], emailsSent: 0, emailWarnings: [] };
     let n = 0;
@@ -653,17 +747,21 @@ export class OnboardingService {
       const assignee = await this.ensureUser(p.assignee);
       const body: Record<string, unknown> = {
         Title: p.template.title,
+        Process: hire.process,
         HireId: hire.id,
+        HireName: hire.name,
         AssignedToId: assignee.id,
         HireStartDate: toSharePointDate(startDate),
         DueDate: toSharePointDate(p.dueDate),
         TaskStatus: 'Not started',
         Instructions: p.template.instructions,
         TemplateId: p.template.id ?? 0,
+        NotifyOnDone: notify,
       };
       const row = await this.post(`${this.listPath('tasks')}/items`, body);
       result.created.push({
         id: row.Id,
+        process: hire.process,
         title: p.template.title,
         hireId: hire.id,
         hireName: hire.name,
@@ -675,6 +773,7 @@ export class OnboardingService {
         completedDate: '',
         completedBy: '',
         templateId: p.template.id ?? 0,
+        notifyOnDone: notify,
       });
     }
 
@@ -691,9 +790,40 @@ export class OnboardingService {
     return result;
   }
 
+  /** The date a hire's task due dates count from: start date, or last day for a departure. */
+  private referenceDate(hire: IHire): string {
+    const v = hire.values[dateFieldFor(hire.process)];
+    return typeof v === 'string' ? v : '';
+  }
+
+  /**
+   * Saves changed answers on a request.  The name is copied onto its tasks, and when the start date
+   * or last day moved, the due dates of tasks that are not finished move with it.
+   */
+  public async updateHire(hire: IHire, fields: IFormField[], values: Record<string, FieldValue>): Promise<IHire> {
+    const body = await this.hireBody(fields.filter((f) => f.active), values);
+    await this.mergeItem('hires', hire.id, body);
+    const updated = await this.getHire(hire.id, fields);
+    const templates = await this.getTemplates(true, 'all');
+    const byId: Record<number, ITaskTemplate> = {};
+    templates.forEach((t) => { if (t.id) byId[t.id] = t; });
+    const ref = this.referenceDate(updated);
+    const tasks = await this.getTasks({ hireId: hire.id });
+    for (const t of tasks) {
+      const patch: Record<string, unknown> = {};
+      if (t.hireName !== updated.name) patch.HireName = updated.name;
+      if (t.hireStartDate !== ref) patch.HireStartDate = toSharePointDate(ref);
+      if (t.hireStartDate !== ref && t.status !== 'Complete' && byId[t.templateId]) {
+        patch.DueDate = toSharePointDate(computeDueDate(ref, byId[t.templateId].dueOffsetDays, !!byId[t.templateId].businessDays));
+      }
+      if (Object.keys(patch).length > 0) await this.mergeItem('tasks', t.id, patch);
+    }
+    return updated;
+  }
+
   public async deleteHire(hire: IHire): Promise<void> {
     const tasks = await this.getTasks({ hireId: hire.id });
-    for (const t of tasks) await this.deleteItem('tasks', t.id);
+    await Promise.all(tasks.map((t) => this.deleteItem('tasks', t.id)));
     await this.deleteItem('hires', hire.id);
   }
 
@@ -704,12 +834,13 @@ export class OnboardingService {
     if (opts.assignedToId) filters.push(`AssignedToId eq ${opts.assignedToId}`);
     if (opts.hireId) filters.push(`HireId eq ${opts.hireId}`);
     const filter = filters.length ? `&$filter=${filters.join(' and ')}` : '';
-    const items = await this.getAll<any>(`${this.listPath('tasks')}/items?$select=Id,Title,Hire/Id,Hire/Title,AssignedTo/Id,AssignedTo/Title,AssignedTo/EMail,HireStartDate,DueDate,TaskStatus,Instructions,CompletedDate,CompletedBy/Title,TemplateId&$expand=Hire,AssignedTo,CompletedBy&$orderby=DueDate asc,Id asc&$top=1000${filter}`);
+    const items = await this.getAll<any>(`${this.listPath('tasks')}/items?$select=Id,Title,Process,HireId,HireName,AssignedTo/Id,AssignedTo/Title,AssignedTo/EMail,HireStartDate,DueDate,TaskStatus,Instructions,CompletedDate,CompletedBy/Title,TemplateId,LastReminded,NotifyOnDone&$expand=AssignedTo,CompletedBy&$orderby=DueDate asc,Id asc&$top=1000${filter}`);
     return items.map((i) => ({
       id: i.Id,
+      process: toProcess(i.Process),
       title: i.Title || '',
-      hireId: i.Hire && i.Hire.Id ? i.Hire.Id : 0,
-      hireName: i.Hire && i.Hire.Title ? i.Hire.Title : '',
+      hireId: Number(i.HireId) || 0,
+      hireName: i.HireName || '',
       hireStartDate: fromSharePointDate(i.HireStartDate),
       assignedTo: toPerson(i.AssignedTo),
       dueDate: fromSharePointDate(i.DueDate),
@@ -718,6 +849,8 @@ export class OnboardingService {
       completedDate: i.CompletedDate || '',
       completedBy: i.CompletedBy && i.CompletedBy.Title ? i.CompletedBy.Title : '',
       templateId: Number(i.TemplateId) || 0,
+      lastReminded: fromSharePointDate(i.LastReminded),
+      notifyOnDone: i.NotifyOnDone || '',
     }));
   }
 
@@ -730,7 +863,49 @@ export class OnboardingService {
       CompletedDate: done ? completedDate : null,
       CompletedById: done ? me.id : null,
     });
+    if (done && task.notifyOnDone) await this.notifyIfAllDone(task);
     return { ...task, status, completedDate, completedBy: done ? me.title : '' };
+  }
+
+  /** When the last task of a request is finished, tell the manager and whoever submitted it. */
+  private async notifyIfAllDone(task: ITask): Promise<void> {
+    try {
+      const all = await this.getTasks({ hireId: task.hireId });
+      if (all.length === 0 || all.some((t) => t.status !== 'Complete')) return;
+      const to = (task.notifyOnDone || '').split(';').map((s) => s.trim()).filter(Boolean);
+      if (to.length === 0) return;
+      const word = PROCESS_INFO[task.process].word;
+      await this.sendEmail(to, `All ${word} tasks are done for ${task.hireName}`,
+        `<p>Every ${word} task for <strong>${htmlEscape(task.hireName)}</strong> is now complete.</p>` +
+        `<p><a href="${esc(this.pageUrl)}">Open Smart Onboarding</a></p>`);
+    } catch { /* the task is already saved; a missed courtesy email is not worth an error */ }
+  }
+
+  /** Gives a task to someone else and tells them. */
+  public async reassignTask(task: ITask, to: IPerson): Promise<ITask> {
+    const person = await this.ensureUser(to);
+    await this.mergeItem('tasks', task.id, { AssignedToId: person.id });
+    const moved: ITask = { ...task, assignedTo: person };
+    if (person.email) {
+      try {
+        await this.sendEmail([person.email], `${task.process}: a task for ${task.hireName}`,
+          `<p>Hi ${htmlEscape(person.title)},</p><p>The task <strong>${htmlEscape(task.title)}</strong> for ${htmlEscape(task.hireName)} was assigned to you` +
+          `${task.dueDate ? ', due ' + htmlEscape(formatDate(task.dueDate)) : ''}.</p><p><a href="${esc(this.pageUrl)}">Open your tasks</a></p>`);
+      } catch { /* assignment already saved */ }
+    }
+    return moved;
+  }
+
+  /** Copies every template of one process into the other.  Returns how many were copied. */
+  public async copyTemplates(from: ProcessType, to: ProcessType): Promise<number> {
+    const source = await this.getTemplates(true, from);
+    const existing = await this.getTemplates(true, to);
+    let order = existing.reduce((m, t) => Math.max(m, t.sortOrder), 0);
+    for (const t of source) {
+      order += 10;
+      await this.saveTemplate({ ...t, id: undefined, process: to, sortOrder: order });
+    }
+    return source.length;
   }
 
   // --------------------------------------------------------------------------------- email
@@ -764,7 +939,12 @@ export class OnboardingService {
     });
     let sent = 0;
     const warnings: string[] = [];
-    const startDate = typeof hire.values[START_DATE_FIELD] === 'string' ? (hire.values[START_DATE_FIELD] as string) : '';
+    const startDate = this.referenceDate(hire);
+    const info = PROCESS_INFO[hire.process];
+    const when = startDate ? ' ' + htmlEscape(formatDate(startDate)) : '';
+    const lead = hire.process === 'Offboarding'
+      ? `${htmlEscape(hire.name)} is leaving${startDate ? '; their last day is' + when : ''}.  `
+      : `${htmlEscape(hire.name)} is joining${startDate ? ' on' + when : ''}.  `;
     for (const key of Object.keys(byPerson)) {
       const { person, tasks: mine } = byPerson[Number(key)];
       if (!person.email) {
@@ -773,12 +953,12 @@ export class OnboardingService {
       }
       const html =
         `<p>Hi ${htmlEscape(person.title)},</p>` +
-        `<p>${htmlEscape(hire.name)} is joining${startDate ? ' on ' + htmlEscape(formatDate(startDate)) : ''}.  ` +
-        `You have ${mine.length} onboarding ${mine.length === 1 ? 'task' : 'tasks'}:</p>` +
+        `<p>${lead}` +
+        `You have ${mine.length} ${info.word} ${mine.length === 1 ? 'task' : 'tasks'}:</p>` +
         this.taskRowsHtml(mine) +
-        `<p><a href="${this.pageUrl}">Open your tasks</a> to view the details and mark them complete.</p>`;
+        `<p><a href="${esc(this.pageUrl)}">Open your tasks</a> to view the details and mark them complete.</p>`;
       try {
-        await this.sendEmail([person.email], `Onboarding: ${mine.length === 1 ? 'a task' : mine.length + ' tasks'} for ${hire.name}`, html);
+        await this.sendEmail([person.email], `${hire.process}: ${mine.length === 1 ? 'a task' : mine.length + ' tasks'} for ${hire.name}`, html);
         sent++;
       } catch (e) {
         warnings.push(`Could not email ${person.title}: ${(e as Error).message}`);
@@ -788,14 +968,28 @@ export class OnboardingService {
   }
 
   /** Emails each person who has overdue open tasks.  Returns how many people were emailed. */
-  public async sendOverdueReminders(): Promise<{ sent: number; warnings: string[] }> {
+  private async overdueByPerson(): Promise<Record<number, { person: IPerson; tasks: ITask[] }>> {
     const all = await this.getTasks();
-    const overdue = all.filter((t) => t.status !== 'Complete' && t.assignedTo && (daysFromToday(t.dueDate) ?? 0) < 0 && t.dueDate);
+    const today = todayDateOnly();
+    // One reminder per task per day, so clicking twice does not nag people.
+    const overdue = all.filter((t) => t.status !== 'Complete' && t.assignedTo && (daysFromToday(t.dueDate) ?? 0) < 0 && t.dueDate && t.lastReminded !== today);
     const byPerson: Record<number, { person: IPerson; tasks: ITask[] }> = {};
     overdue.forEach((t) => {
       const entry = byPerson[t.assignedTo!.id] || (byPerson[t.assignedTo!.id] = { person: t.assignedTo!, tasks: [] });
       entry.tasks.push(t);
     });
+    return byPerson;
+  }
+
+  /** How many people and tasks a reminder run would cover, so an admin can confirm first. */
+  public async previewOverdueReminders(): Promise<{ people: number; tasks: number }> {
+    const by = await this.overdueByPerson();
+    const keys = Object.keys(by);
+    return { people: keys.length, tasks: keys.reduce((n, k) => n + by[Number(k)].tasks.length, 0) };
+  }
+
+  public async sendOverdueReminders(): Promise<{ sent: number; warnings: string[] }> {
+    const byPerson = await this.overdueByPerson();
     let sent = 0;
     const warnings: string[] = [];
     for (const key of Object.keys(byPerson)) {
@@ -805,10 +999,14 @@ export class OnboardingService {
         continue;
       }
       const rows = tasks.map((t) => `<li><strong>${htmlEscape(t.title)}</strong> &mdash; ${htmlEscape(t.hireName)} (${htmlEscape(describeDue(t.dueDate))})</li>`).join('');
-      const html = `<p>Hi ${htmlEscape(person.title)},</p><p>These onboarding tasks are overdue:</p><ul>${rows}</ul><p><a href="${this.pageUrl}">Open your tasks</a> to finish them.</p>`;
+      const hasOff = tasks.some((t) => t.process === 'Offboarding');
+      const hasOn = tasks.some((t) => t.process !== 'Offboarding');
+      const word = hasOff && hasOn ? 'onboarding and offboarding' : hasOff ? 'offboarding' : 'onboarding';
+      const html = `<p>Hi ${htmlEscape(person.title)},</p><p>These ${word} tasks are overdue:</p><ul>${rows}</ul><p><a href="${esc(this.pageUrl)}">Open your tasks</a> to finish them.</p>`;
       try {
-        await this.sendEmail([person.email], `Overdue onboarding ${tasks.length === 1 ? 'task' : 'tasks'} (${tasks.length})`, html);
+        await this.sendEmail([person.email], `Overdue ${word} ${tasks.length === 1 ? 'task' : 'tasks'} (${tasks.length})`, html);
         sent++;
+        for (const t of tasks) await this.mergeItem('tasks', t.id, { LastReminded: toSharePointDate(todayDateOnly()) });
       } catch (e) {
         warnings.push(`Could not email ${person.title}: ${(e as Error).message}`);
       }
@@ -870,26 +1068,39 @@ export class OnboardingService {
     await renameTitle('templates', 'Task title');
     await renameTitle('fields', 'Label');
 
-    // Starter intake form: only when the list is empty, so an admin's edits are never undone.
-    const rows = await this.getAll<any>(`${this.listPath('fields')}/items?$select=Id&$top=1`);
-    if (rows.length === 0) {
-      onStep('Adding the starter intake form questions…');
-      const taken = await this.getColumnNames('hires');
-      for (const f of DEFAULT_FORM_FIELDS) {
+    // Starter forms: each only when that process has no questions yet, so an admin's edits are never undone.
+    const existing = await this.getFormFields(true, 'all');
+    const taken = await this.getColumnNames('hires');
+    const seed = async (defs: IFormField[]): Promise<void> => {
+      for (const f of defs) {
         if (f.fieldName !== 'Title' && taken.indexOf(f.fieldName) < 0) {
           await this.addColumn('hires', formFieldXml(f));
+          taken.push(f.fieldName);
         }
         await this.post(`${this.listPath('fields')}/items`, this.formFieldBody(f));
       }
-    } else {
-      // Make sure each question has its column (covers a setup that stopped part-way).
-      const taken = await this.getColumnNames('hires');
-      const all = await this.getFormFields(true);
-      for (const f of all) {
-        if (f.fieldName !== 'Title' && taken.indexOf(f.fieldName) < 0) {
-          onStep(`Adding the "${f.label}" column…`);
-          await this.addColumn('hires', formFieldXml(f));
-        }
+    };
+    if (!existing.some((f) => f.process === 'Onboarding')) {
+      onStep('Adding the starter new hire form questions…');
+      await seed(DEFAULT_FORM_FIELDS);
+    }
+    if (!existing.some((f) => f.process === 'Offboarding')) {
+      onStep('Adding the starter departure form questions…');
+      await seed(DEFAULT_OFFBOARDING_FIELDS);
+    }
+    // Starter task templates, only for a process that has none.
+    const haveTemplates = await this.getTemplates(true, 'all');
+    for (const [proc, defs] of [['Onboarding', STARTER_TEMPLATES], ['Offboarding', STARTER_OFFBOARDING_TEMPLATES]] as [ProcessType, ITaskTemplate[]][]) {
+      if (haveTemplates.some((t) => t.process === proc)) continue;
+      onStep(`Adding starter ${PROCESS_INFO[proc].word} task templates…`);
+      for (const t of defs) await this.saveTemplate(t);
+    }
+    // Make sure each existing question has its column (covers a setup that stopped part-way).
+    for (const f of existing) {
+      if (f.fieldName !== 'Title' && taken.indexOf(f.fieldName) < 0) {
+        onStep(`Adding the "${f.label}" column…`);
+        await this.addColumn('hires', formFieldXml(f));
+        taken.push(f.fieldName);
       }
     }
 
@@ -921,13 +1132,14 @@ export class OnboardingService {
       return res.ok ? ((await res.json()).Id as number) : 0;
     };
     const owners = await this.getJson<any>('/_api/web/associatedownergroup?$select=Id');
-    return { submitters: await get(GROUP_SUBMITTERS), taskOwners: await get(GROUP_TASK_OWNERS), owners: owners.Id };
+    const [submitters, taskOwners] = await Promise.all([get(GROUP_SUBMITTERS), get(GROUP_TASK_OWNERS)]);
+    return { submitters, taskOwners, owners: owners.Id };
   }
 
   /**
    * Creates the two groups and sets each list's permissions:
    *
-   *   Hires      owners: full control   Submitters: contribute  Task Owners: read
+   *   Hires      owners: full control   Submitters: contribute  (task owners cannot read it: it holds personal details)
    *   Tasks      owners: full control   Submitters: contribute  Task Owners: contribute
    *   Templates  owners: full control   Submitters: read
    *   Questions  owners: full control   Submitters: read        Task Owners: read
@@ -944,7 +1156,7 @@ export class OnboardingService {
     const fullControl = await this.roleDefinitionId(ROLE_ADMINISTRATOR);
 
     const layout: Record<ListKey, { principal: number; role: number }[]> = {
-      hires: [{ principal: owners, role: fullControl }, { principal: submitters, role: contributor }, { principal: taskOwners, role: reader }],
+      hires: [{ principal: owners, role: fullControl }, { principal: submitters, role: contributor }],
       tasks: [{ principal: owners, role: fullControl }, { principal: submitters, role: contributor }, { principal: taskOwners, role: contributor }],
       templates: [{ principal: owners, role: fullControl }, { principal: submitters, role: reader }],
       fields: [{ principal: owners, role: fullControl }, { principal: submitters, role: reader }, { principal: taskOwners, role: reader }],
