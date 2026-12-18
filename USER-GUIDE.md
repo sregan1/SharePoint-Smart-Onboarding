@@ -62,7 +62,7 @@ New hires and departures have separate questions and separate default tasks.
 ![My tasks](docs/screenshots/01_my_tasks.png)
 
 1. Open **My tasks**.  Tasks are grouped by person, soonest date first.  Departures are marked **Offboarding** and show the last day.
-2. Select **Show instructions** for a task's instructions.  Select **Show details** under a person's name to see the answers on their request's form, such as job title, department and equipment.  An admin can hide some answers.  Choose **Start** to mark a task in progress.
+2. Select **Show instructions** for a task's instructions.  Select **Show details** under a person's name to see the answers on their request's form, such as job title, department and equipment.  An admin can hide some answers.  The app remembers your choice: if you leave details open, they open on their own next time, in the same browser.  Choose **Hide details** to turn that off.  Choose **Start** to mark a task in progress.
 3. Tick the box to mark a task complete.  Untick to reopen it.  When the last task for a person is finished, their manager and whoever submitted the request get an email.
 4. Use **Open**, **Overdue**, **Due this week**, **Completed** and **All** to change what you see, and the search box to find a task or person.  Site owners can turn on **Show everyone's tasks**.
 

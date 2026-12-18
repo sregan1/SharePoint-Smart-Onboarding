@@ -94,21 +94,36 @@ interface IHireDetailsProps {
   name: string;
 }
 
+const DETAILS_KEY = 'smartOnboarding.showDetails';
+
+/** Whether this person last left request details open.  Stored in their browser; unavailable storage just means closed. */
+function readDetailsPreference(): boolean {
+  try { return window.localStorage.getItem(DETAILS_KEY) === '1'; } catch { return false; }
+}
+
+function saveDetailsPreference(open: boolean): void {
+  try { window.localStorage.setItem(DETAILS_KEY, open ? '1' : '0'); } catch { /* ignore */ }
+}
+
 /** The answers on a request's form that an admin allows task assignees to see, loaded when asked for. */
 const HireDetails: React.FC<IHireDetailsProps> = ({ service, hireId, process, name }) => {
   const styles = useStyles();
-  const [open, setOpen] = React.useState(false);
+  const [open, setOpen] = React.useState(readDetailsPreference);
   const [rows, setRows] = React.useState<{ label: string; text: string }[] | null>(null);
   const [error, setError] = React.useState('');
+  const load = (): void => {
+    service.getHireDetails(hireId, process).then(
+      setRows,
+      () => setError('You do not have access to these details yet.  Ask a site owner to open Admin and run Set up.')
+    );
+  };
+  // Someone who keeps details open sees them without clicking each time.
+  React.useEffect(() => { if (open) load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const toggle = (): void => {
     const next = !open;
     setOpen(next);
-    if (next && !rows) {
-      service.getHireDetails(hireId, process).then(
-        setRows,
-        () => setError('You do not have access to these details yet.  Ask a site owner to open Admin and run Set up.')
-      );
-    }
+    saveDetailsPreference(next);
+    if (next && !rows) load();
   };
   return (
     <div>

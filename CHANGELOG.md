@@ -8,6 +8,8 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- **Details stay open** — in My tasks, **Show details** and **Hide details** are remembered in the person's browser, so
+  someone who needs the details every time doesn't have to open them each time.
 - **Power Automate suggestions** — the user guide now has step-by-step instructions for a scheduled "Daily task digest"
   flow, plus an optional weekly summary, to cover the reminders the app can't send on a timer.  Nothing is installed.
 - **Customizable email wording** — Admin → Email lists all six emails (task assigned, also notify copy, announcement, all
