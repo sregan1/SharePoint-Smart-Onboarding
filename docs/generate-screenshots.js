@@ -172,6 +172,96 @@ function visibilityPage() {
       <div style="margin-top:14px"><span class="btn p">Save</span></div></div>`);
 }
 
+// ── Pages added for the website walkthrough ──────────────────────────────────
+const plain = (body) => `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${css}</style></head><body>${body}</body></html>`;
+const browserBar = (url) => `<div style="background:#EDEBE9;padding:10px 16px;display:flex;gap:10px;align-items:center"><span style="color:#8A8886">◀ ▶ ⟳</span><div style="flex:1;background:#fff;border-radius:14px;padding:5px 14px;font-size:12px;color:#323130">${url}</div></div>`;
+
+// The request form on its own: no tabs, no header, just the form.
+function formOnlyPage() {
+  return plain(`${browserBar('https://contoso.sharepoint.com/sites/Onboarding/SitePages/Onboarding.aspx<b>?view=form&amp;process=newhire</b>')}
+    <div style="padding:24px;display:flex;justify-content:center">
+    <div class="card" style="padding:22px;width:560px">
+      <div style="display:flex;gap:18px;margin-bottom:6px"><b style="border-bottom:2px solid #0078D4;padding-bottom:4px">New hire</b><span class="muted">Departure</span></div>
+      <div class="lbl">Full name *</div><div class="in">Ava Martinez</div>
+      <div class="lbl">Start date *</div><div class="in" style="width:200px">6/15/2026</div>
+      <div class="lbl">Manager *</div><div class="in">Grace Lee</div>
+      <div class="lbl">Job title</div><div class="in">Marketing Analyst</div>
+      <div class="lbl">Department</div><div class="in">Marketing ▾</div>
+      <div class="lbl">Needs a laptop</div><div class="in" style="width:120px">Yes ▾</div>
+      <div style="margin-top:16px"><span class="btn p">Submit request</span></div></div></div>`);
+}
+
+const mailFrame = (from, to, subject, inner) => `<div class="card" style="background:#fff">
+  <div style="padding:12px 18px;border-bottom:1px solid #EDEBE9"><div style="font-size:16px;font-weight:600">${subject}</div>
+  <div class="muted sm" style="margin-top:4px">From <b>${from}</b> &nbsp;·&nbsp; To ${to}</div></div>
+  <div style="padding:16px 18px;line-height:1.5">${inner}</div></div>`;
+
+// The two emails people receive most: a task assignment and the all-done message.
+function emailsPage() {
+  const li = (t, who, d) => `<li><b>${t}</b> &mdash; ${who}, due ${d}</li>`;
+  return plain(`<div style="padding:22px 26px">
+    <div style="display:flex;gap:18px;align-items:flex-start">
+    <div style="flex:1.15"><div class="muted sm" style="margin:0 0 6px">When a request is submitted, each assignee gets one email</div>
+    ${mailFrame('Grace Lee', 'Ian IT', 'Onboarding: 2 tasks for Ava Martinez',
+      `<p style="margin:0 0 10px">Hi Ian IT,</p><p style="margin:0 0 10px">Ava Martinez is joining on Jun 15, 2026.  You have 2 onboarding tasks:</p>
+       <ul style="margin:0 0 10px;padding-left:20px">${li('Create email and network account', 'Ava Martinez', 'Jun 12, 2026')}${li('Add to team distribution lists', 'Ava Martinez', 'Jun 15, 2026')}</ul>
+       <p style="margin:0"><a style="color:#0078D4">Open your tasks</a> to view the details and mark them complete.</p>`)}</div>
+    <div style="flex:1"><div class="muted sm" style="margin:0 0 6px">When the last task is finished, the manager and submitter are told</div>
+    ${mailFrame('Ian IT', 'Grace Lee; Hannah HR', 'Onboarding complete for Ava Martinez',
+      `<p style="margin:0 0 10px">All onboarding tasks for Ava Martinez are complete.</p><p style="margin:0"><a style="color:#0078D4">Open Smart Onboarding</a></p>`)}
+    <div class="muted sm" style="margin:16px 0 6px">A team mailbox can get an FYI copy (Also notify)</div>
+    ${mailFrame('Grace Lee', 'it-helpdesk@contoso.com', 'Onboarding: a task for Ava Martinez',
+      `<p style="margin:0 0 10px">1 onboarding task was created for Ava Martinez:</p><ul style="margin:0;padding-left:20px"><li><b>Order laptop and accessories</b> &mdash; assigned to Ian IT, due Jun 8, 2026</li></ul>`)}</div></div></div>`);
+}
+
+// The optional Power Automate digest: the flow's steps and the email it produces.
+function digestPage() {
+  const step = (n, title, detail, last) => `<div class="card" style="padding:10px 14px;display:flex;gap:12px;align-items:flex-start;border-left:4px solid #0078D4"><div style="font-weight:700;color:#0078D4">${n}</div><div><b>${title}</b><div class="muted sm">${detail}</div></div></div>${last ? '' : '<div style="text-align:center;color:#8A8886;line-height:14px">↓</div>'}`;
+  return plain(`<div style="padding:22px 26px"><div style="display:flex;gap:22px;align-items:flex-start">
+    <div style="flex:1"><div style="font-size:16px;font-weight:600;margin-bottom:2px">Onboarding daily task digest</div><div class="muted sm" style="margin-bottom:10px">A scheduled Power Automate flow you build yourself</div>
+      ${step('1', 'Recurrence', 'Every 1 day at 8:00 AM, Monday to Friday')}
+      ${step('2', 'Get items', "Onboarding Tasks where TaskStatus ne 'Complete' and DueDate is within 2 days")}
+      ${step('3', 'Select + Compose', 'The distinct assignee email addresses')}
+      ${step('4', 'Apply to each assignee', 'Filter their tasks, then Create HTML table')}
+      ${step('5', 'Send an email (V2)', 'One message per person, from a service account', true)}</div>
+    <div style="flex:1.1"><div class="muted sm" style="margin:0 0 6px">What each assignee receives</div>
+    ${mailFrame('Onboarding Service', 'Ian IT', 'Your onboarding and offboarding tasks',
+      `<p style="margin:0 0 10px">Hi Ian,</p><p style="margin:0 0 10px">These tasks are overdue or due soon:</p>
+       <table style="border-collapse:collapse;width:100%;font-size:13px"><tr style="background:#F3F2F1;text-align:left"><th style="padding:5px 8px">Person</th><th style="padding:5px 8px">Task</th><th style="padding:5px 8px">Due</th><th style="padding:5px 8px">Process</th></tr>
+       <tr><td style="padding:5px 8px;border-top:1px solid #EDEBE9">Ava Martinez</td><td style="padding:5px 8px;border-top:1px solid #EDEBE9">Create email and network account</td><td style="padding:5px 8px;border-top:1px solid #EDEBE9;color:#D13438"><b>Jun 8</b></td><td style="padding:5px 8px;border-top:1px solid #EDEBE9">Onboarding</td></tr>
+       <tr><td style="padding:5px 8px;border-top:1px solid #EDEBE9">Ava Martinez</td><td style="padding:5px 8px;border-top:1px solid #EDEBE9">Add to team distribution lists</td><td style="padding:5px 8px;border-top:1px solid #EDEBE9">Jun 10</td><td style="padding:5px 8px;border-top:1px solid #EDEBE9">Onboarding</td></tr>
+       <tr><td style="padding:5px 8px;border-top:1px solid #EDEBE9">Noah Kim</td><td style="padding:5px 8px;border-top:1px solid #EDEBE9">Disable accounts and revoke access</td><td style="padding:5px 8px;border-top:1px solid #EDEBE9">Jun 10</td><td style="padding:5px 8px;border-top:1px solid #EDEBE9">Offboarding</td></tr></table>
+       <p style="margin:12px 0 0"><a style="color:#0078D4">Open Smart Onboarding</a></p>`)}</div></div></div>`);
+}
+
+// The Email wording editor on its own: one email open, with form-answer buttons and the preview showing.
+function emailEditorPage() {
+  const chip = (t) => `<span class="btn sm">${t}</span>`;
+  return shell('Admin', `${adminTabs('Email')}
+    <div style="display:flex;gap:16px;align-items:flex-start">
+    <div style="flex:1.1"><b style="font-size:16px">Email wording</b>
+      <div style="display:flex;gap:18px;margin:10px 0 8px"><b style="border-bottom:2px solid #0078D4;padding-bottom:4px">Onboarding</b><span class="muted">Offboarding</span></div>
+      <div class="card" style="padding:0">
+        <div style="padding:10px 14px;border-bottom:1px solid #F3F2F1"><b>Task assigned</b> <span style="background:#E8EBFA;color:#3B3A8C;border-radius:8px;padding:1px 8px;font-size:11px;margin-left:6px">Customized</span></div>
+        <div style="padding:14px">
+          <div class="muted sm">Sent to each assignee when a request is submitted and their tasks are created.</div>
+          <div class="lbl">Subject</div><div class="in">{process}: {tasksPhrase} for {name}</div>
+          <div class="lbl" style="margin-top:10px">Message</div>
+          <div class="in" style="height:160px;white-space:pre-line">Hi {assignee},\n\n{name} is joining the {answer_Department} team on {date}.  You have {taskCount} {processWord} {taskWord}:\n\n{taskList}\n\n{link} to view the details.</div>
+          <div class="muted sm" style="margin-top:8px">Placeholders</div>
+          <div style="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap">${['{name}', '{date}', '{manager}', '{assignee}', '{taskList}', '{link}'].map(chip).join('')}</div>
+          <div class="muted sm" style="margin-top:8px">Answers from the form</div>
+          <div style="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap">${['Job title', 'Department', 'Work location', 'Employment type', 'Equipment needed'].map(chip).join('')}</div>
+          <div style="margin-top:12px;display:flex;gap:8px"><span class="btn p">Save</span><span class="btn">Send a test to me</span><span class="btn">Hide preview</span><span class="btn">Reset to built-in wording</span></div></div></div></div>
+    <div style="flex:1;padding-top:36px"><div class="card" style="padding:14px 16px">
+      <div class="muted sm" style="margin-bottom:6px">Preview, with example values</div>
+      <div style="font-weight:600;margin-bottom:8px">Subject: Onboarding: 2 tasks for Taylor Morgan</div>
+      <p style="margin:0 0 8px">Hi Alex Rivera,</p>
+      <p style="margin:0 0 8px">Taylor Morgan is joining the Example department team on Jan 15, 2027.  You have 2 onboarding tasks:</p>
+      <ul style="margin:0 0 8px;padding-left:20px"><li><b>Set up laptop</b> &mdash; Taylor Morgan, due Jan 8, 2027</li><li><b>Create accounts</b> &mdash; Taylor Morgan, due Jan 11, 2027</li></ul>
+      <p style="margin:0"><a style="color:#0078D4">Open your tasks</a> to view the details.</p></div></div></div>`);
+}
+
 function adminPage() {
   const link = (l, u) => `<div style="margin-top:10px"><div class="muted sm">${l}</div><div style="display:flex;gap:8px;margin-top:2px"><div class="in" style="flex:1;font-size:12px">${u}</div><span class="btn sm">Copy</span></div></div>`;
   const ok = (t) => `<div style="padding:5px 0;border-top:1px solid #F3F2F1"><span style="color:#107C10">✔</span> ${t}</div>`;
@@ -213,6 +303,10 @@ async function main() {
     ['06_view_as_preview.png', previewPage, { width: 1200, height: 520 }],
     ['07_admin_email.png', emailPage, { width: 1200, height: 1040 }],
     ['08_assignee_visibility.png', visibilityPage, { width: 1200, height: 640 }],
+    ['09_form_only_link.png', formOnlyPage, { width: 1200, height: 640 }],
+    ['10_emails.png', emailsPage, { width: 1200, height: 520 }],
+    ['11_daily_digest.png', digestPage, { width: 1200, height: 520 }],
+    ['12_email_editor.png', emailEditorPage, { width: 1200, height: 800 }],
   ];
   for (const [file, fn, size] of shots) {
     const pg = await browser.newPage();
