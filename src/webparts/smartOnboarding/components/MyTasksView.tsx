@@ -24,9 +24,13 @@ import {
   Person16Regular,
   Search20Regular,
 } from '@fluentui/react-icons';
-import { IPerson, ITask, IUserRights } from '../models/types';
+import { IPerson, ITask, IUserRights, ProcessType } from '../models/types';
 import { OnboardingService } from '../services/OnboardingService';
 import { daysFromToday, describeDue, formatDate } from '../utils/dateUtils';
+
+/** Long lists render a page at a time; "Show more" adds another. */
+const GROUPS_PAGE = 20;
+const TASKS_PAGE = 25;
 
 const useStyles = makeStyles({
   root: { display: 'flex', flexDirection: 'column', rowGap: tokens.spacingVerticalM },
@@ -82,6 +86,55 @@ export interface IMyTasksViewProps {
   onChanged: (tasks: ITask[]) => void;
   onReload: () => Promise<void>;
 }
+
+interface IHireDetailsProps {
+  service: OnboardingService;
+  hireId: number;
+  process: ProcessType;
+  name: string;
+}
+
+/** The answers on a request's form that an admin allows task assignees to see, loaded when asked for. */
+const HireDetails: React.FC<IHireDetailsProps> = ({ service, hireId, process, name }) => {
+  const styles = useStyles();
+  const [open, setOpen] = React.useState(false);
+  const [rows, setRows] = React.useState<{ label: string; text: string }[] | null>(null);
+  const [error, setError] = React.useState('');
+  const toggle = (): void => {
+    const next = !open;
+    setOpen(next);
+    if (next && !rows) {
+      service.getHireDetails(hireId, process).then(
+        setRows,
+        () => setError('You do not have access to these details yet.  Ask a site owner to open Admin and run Set up.')
+      );
+    }
+  };
+  return (
+    <div>
+      <Button
+        appearance="transparent"
+        size="small"
+        icon={open ? <ChevronUp16Regular /> : <ChevronDown16Regular />}
+        onClick={toggle}
+        aria-expanded={open}
+        aria-label={`${open ? 'Hide' : 'Show'} details for ${name}`}
+      >
+        {open ? 'Hide details' : 'Show details'}
+      </Button>
+      {open && (
+        <div className={styles.instructions}>
+          {error && <Text>{error}</Text>}
+          {!error && !rows && <Spinner size="tiny" label="Loading…" />}
+          {rows && rows.length === 0 && <Text className={styles.muted}>No more details were entered.</Text>}
+          {rows && rows.map((r) => (
+            <div key={r.label}><Text weight="semibold">{r.label}: </Text><Text>{r.text}</Text></div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
 
 interface ITaskCardProps {
   task: ITask;
@@ -155,6 +208,11 @@ export const MyTasksView: React.FC<IMyTasksViewProps> = ({ service, me, rights, 
   const [busy, setBusy] = React.useState<Record<number, boolean>>({});
   const [error, setError] = React.useState('');
   const [query, setQuery] = React.useState('');
+  const [groupLimit, setGroupLimit] = React.useState(GROUPS_PAGE);
+  const [taskLimits, setTaskLimits] = React.useState<Record<string, number>>({});
+
+  // A new filter or search starts again from the first page.
+  React.useEffect(() => { setGroupLimit(GROUPS_PAGE); setTaskLimits({}); }, [filter, query, everyone]);
 
   React.useEffect(() => {
     if (!everyone) return;
@@ -217,6 +275,8 @@ export const MyTasksView: React.FC<IMyTasksViewProps> = ({ service, me, rights, 
     g.tasks.push(t);
   });
   groups.sort((a, b) => (a.start || '9999').localeCompare(b.start || '9999'));
+  // Finished work reads best newest first.
+  if (filter === 'done') groups.forEach((g) => g.tasks.sort((a, b) => (b.completedDate || '').localeCompare(a.completedDate || '')));
 
   return (
     <div className={styles.root}>
@@ -272,14 +332,15 @@ export const MyTasksView: React.FC<IMyTasksViewProps> = ({ service, me, rights, 
           </Text>
         </div>
       ) : (
-        groups.map((g) => (
+        groups.slice(0, groupLimit).map((g) => (
           <div key={g.key} className={styles.group}>
             <div className={styles.groupHeader}>
               <Text size={400} weight="semibold">{g.name}</Text>
               {g.process === 'Offboarding' && <Badge appearance="tint" color="important" size="small">Offboarding</Badge>}
               {g.start && <Text size={200} className={styles.muted}>{g.process === 'Offboarding' ? 'Last day' : 'Starts'} {formatDate(g.start)}</Text>}
             </div>
-            {g.tasks.map((t) => (
+            {g.tasks[0] && g.tasks[0].hireId > 0 && <HireDetails service={service} hireId={g.tasks[0].hireId} process={g.process} name={g.name} />}
+            {g.tasks.slice(0, taskLimits[g.key] || TASKS_PAGE).map((t) => (
               <TaskCard
                 key={t.id}
                 task={t}
@@ -289,8 +350,18 @@ export const MyTasksView: React.FC<IMyTasksViewProps> = ({ service, me, rights, 
                 onStart={(task) => void change(task, 'In progress')}
               />
             ))}
+            {g.tasks.length > (taskLimits[g.key] || TASKS_PAGE) && (
+              <div>
+                <Button size="small" onClick={() => setTaskLimits({ ...taskLimits, [g.key]: (taskLimits[g.key] || TASKS_PAGE) + TASKS_PAGE })}>
+                  Show more ({g.tasks.length - (taskLimits[g.key] || TASKS_PAGE)} left)
+                </Button>
+              </div>
+            )}
           </div>
         ))
+      )}
+      {!loadingAll && groups.length > groupLimit && (
+        <div><Button onClick={() => setGroupLimit(groupLimit + GROUPS_PAGE)}>Show more people ({groups.length - groupLimit} left)</Button></div>
       )}
     </div>
   );

@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@fluentui/react-components": "9.46.3",
+    "@fluentui/react-icons": "^2.0.224",
     "@microsoft/sp-component-base": "1.21.1",
     "@microsoft/sp-core-library": "1.21.1",
     "@microsoft/sp-lodash-subset": "1.21.1",
@@ -22,8 +23,7 @@
     "@microsoft/sp-webpart-base": "1.21.1",
     "react": "17.0.1",
     "react-dom": "17.0.1",
-    "tslib": "2.3.1",
-    "@fluentui/react-icons": "^2.0.224"
+    "tslib": "2.3.1"
   },
   "overrides": {
     "@fluentui/react-tabster": "9.19.6",
@@ -65,8 +65,9 @@
     "@types/react-dom": "17.0.17",
     "@types/webpack-env": "1.15.2",
     "gulp": "^4.0.2",
-    "typescript": "~5.3.3",
-    "jsdom": "^15.2.1"
+    "jsdom": "^15.2.1",
+    "puppeteer-core": "^24",
+    "typescript": "~5.3.3"
   },
   "pnpm": {
     "overrides": {

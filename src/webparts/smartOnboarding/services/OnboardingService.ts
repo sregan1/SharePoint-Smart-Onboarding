@@ -18,6 +18,9 @@ import {
   ProcessType,
   TaskStatus,
 } from '../models/types';
+import { formLink } from '../utils/launch';
+import { parseEmails } from '../utils/email';
+import { ANSWER_PREFIX, DEFAULT_EMAILS, EmailType, IEmailWording, emailTypeInfo, renderEmail, sampleValues, validateWording } from '../utils/emailTemplates';
 import { fromSharePointDate, toSharePointDate, describeDue, formatDate, daysFromToday, todayDateOnly } from '../utils/dateUtils';
 import {
   LAST_DAY_FIELD,
@@ -27,6 +30,7 @@ import {
   computeDueDate,
   makeInternalName,
   planTasks,
+  valueAsStrings,
 } from '../utils/taskRules';
 
 // ---------------------------------------------------------------------------------------------
@@ -48,7 +52,9 @@ const LIST_DESCRIPTIONS: Record<ListKey, string> = {
 };
 
 export const GROUP_SUBMITTERS = 'Onboarding Submitters';
-export const GROUP_TASK_OWNERS = 'Onboarding Task Owners';
+export const GROUP_TASK_OWNERS = 'Onboarding Task Assignees';
+/** The group's name before 1.0; sites set up earlier have it, and it is renamed in place. */
+const LEGACY_GROUP_TASK_OWNERS = 'Onboarding Task Owners';
 
 const ROLE_READER = 2;
 const ROLE_CONTRIBUTOR = 3;
@@ -174,6 +180,13 @@ const TASK_COLUMNS: IColumnDef[] = [
   { name: 'NotifyOnDone', xml: () => textXml('NotifyOnDone', 'Notify when all done', 'MaxLength="255"') },
 ];
 
+/** Form Fields rows whose FieldName starts with this are settings, not questions, and are hidden from the form. */
+const RESERVED_PREFIX = '__';
+const ANNOUNCE_FIELD = '__Announce';
+const SENDER_FIELD = '__Sender';
+const EMAIL_FIELD_PREFIX = '__Email_';
+const ASSIGNEE_HIDDEN_FIELD = '__AssigneeHidden';
+
 const TEMPLATE_COLUMNS: IColumnDef[] = [
   PROCESS_COLUMN,
   { name: 'AssignedTo', xml: () => personXml('AssignedTo', 'Assigned to') },
@@ -181,6 +194,7 @@ const TEMPLATE_COLUMNS: IColumnDef[] = [
   { name: 'DueOffsetDays', xml: () => numberXml('DueOffsetDays', 'Due (days from start date or last day)') },
   { name: 'BusinessDays', xml: () => boolXml('BusinessDays', 'Count weekdays only', false) },
   { name: 'Instructions', xml: () => noteXml('Instructions', 'Instructions') },
+  { name: 'AlsoNotify', xml: () => textXml('AlsoNotify', 'Also notify', 'MaxLength="255"') },
   { name: 'ConditionField', xml: () => textXml('ConditionField', 'Condition field') },
   { name: 'ConditionValue', xml: () => textXml('ConditionValue', 'Condition values', 'MaxLength="255"') },
   { name: 'IsActive', xml: () => boolXml('IsActive', 'Active', true) },
@@ -199,21 +213,24 @@ const FIELD_LIST_COLUMNS: IColumnDef[] = [
   { name: 'IsCore', xml: () => boolXml('IsCore', 'Core field', false) },
 ];
 
-/** Starter task templates.  They go to the person's manager; admins can reassign them. */
+/**
+ * Starter default tasks.  They start turned off and unassigned, so no task is created until an admin
+ * reviews each one, chooses who it goes to and turns it on.
+ */
 const STARTER_TEMPLATES: ITaskTemplate[] = ([
   { title: 'Welcome call and first-week plan', dueOffsetDays: -2, conditionField: '', conditionValues: [], instructions: 'Reach out before day one and share the plan for the first week.' },
   { title: 'Order laptop and equipment', dueOffsetDays: -7, conditionField: 'EquipmentNeeded', conditionValues: ['Laptop', 'Monitor', 'Phone', 'Headset'], instructions: 'Reassign this task to IT or your purchasing contact.' },
   { title: 'Create accounts and email', dueOffsetDays: -5, conditionField: '', conditionValues: [], instructions: 'Reassign this task to IT.' },
   { title: 'Issue badge or key card', dueOffsetDays: -3, conditionField: 'EquipmentNeeded', conditionValues: ['Badge or key card'], instructions: 'Reassign this task to facilities.' },
   { title: '30-day check-in', dueOffsetDays: 30, conditionField: '', conditionValues: [], instructions: '' },
-] as Partial<ITaskTemplate>[]).map((t, i) => ({ assignedTo: null, assignToManager: true, active: true, sortOrder: (i + 1) * 10, process: 'Onboarding' as ProcessType, ...t } as ITaskTemplate));
+] as Partial<ITaskTemplate>[]).map((t, i) => ({ assignedTo: null, assignToManager: false, active: false, sortOrder: (i + 1) * 10, process: 'Onboarding' as ProcessType, ...t } as ITaskTemplate));
 
 const STARTER_OFFBOARDING_TEMPLATES: ITaskTemplate[] = ([
   { title: 'Hand over work and files', dueOffsetDays: -5, conditionField: '', conditionValues: [], instructions: '' },
   { title: 'Hold exit interview', dueOffsetDays: -2, conditionField: 'ExitInterview', conditionValues: ['Yes'], instructions: 'Reassign this task to HR.' },
   { title: 'Collect equipment', dueOffsetDays: 0, conditionField: 'EquipmentToReturn', conditionValues: ['Laptop', 'Monitor', 'Phone', 'Headset', 'Badge or key card'], instructions: 'Reassign this task to IT or facilities.' },
   { title: 'Disable accounts and revoke access', dueOffsetDays: 0, conditionField: '', conditionValues: [], instructions: 'Reassign this task to IT.' },
-] as Partial<ITaskTemplate>[]).map((t, i) => ({ assignedTo: null, assignToManager: true, active: true, sortOrder: (i + 1) * 10, process: 'Offboarding' as ProcessType, ...t } as ITaskTemplate));
+] as Partial<ITaskTemplate>[]).map((t, i) => ({ assignedTo: null, assignToManager: false, active: false, sortOrder: (i + 1) * 10, process: 'Offboarding' as ProcessType, ...t } as ITaskTemplate));
 
 /** The questions a fresh install starts with.  Admins can change all but the core ones. */
 const DEFAULT_FORM_FIELDS: IFormField[] = ([
@@ -260,6 +277,11 @@ export class OnboardingService {
 
   public get pageUrl(): string {
     return typeof window === 'undefined' ? this.web : window.location.href.split('#')[0].split('?')[0];
+  }
+
+  /** Address of this page that shows only the request form. */
+  public formUrl(process?: ProcessType): string {
+    return formLink(this.pageUrl, process);
   }
 
   public get siteUrl(): string {
@@ -337,16 +359,29 @@ export class OnboardingService {
 
   // ------------------------------------------------------------------------ status & rights
 
-  public async getSetupStatus(): Promise<ISetupStatus> {
+  /**
+   * Whether every list exists with its columns.  A site owner can read all four lists, so a missing one is a
+   * real gap.  Everyone else can read only some of them (a task assignee cannot open the Hires list), so with
+   * `lenient` a list this person cannot open is skipped instead of counted as missing.
+   */
+  public async getSetupStatus(lenient = false): Promise<ISetupStatus> {
     const keys: ListKey[] = ['hires', 'tasks', 'templates', 'fields'];
     const lists: IListStatus[] = await Promise.all(keys.map(async (key): Promise<IListStatus> => {
       const res = await this.send('GET', `${this.web}${this.listPath(key)}/fields?$select=InternalName`);
       if (res.status === 404) return { key, title: LIST_TITLES[key], exists: false, missingColumns: [] };
+      if (lenient && (res.status === 401 || res.status === 403)) {
+        return { key, title: LIST_TITLES[key], exists: true, missingColumns: [] };
+      }
       if (!res.ok) await this.fail(res, 'Checking ' + LIST_TITLES[key]);
       const names = ((await res.json()).value as any[]).map((f) => f.InternalName as string);
       const required = this.requiredColumns(key).filter((n) => names.indexOf(n) < 0);
       return { key, title: LIST_TITLES[key], exists: true, missingColumns: required };
     }));
+    if (lenient && lists.some((l) => l.key === 'tasks' && l.exists)) {
+      // The Tasks list is there, so the site is set up.  A list that reports "not found" to this person
+      // may just be one they have no rights on, which SharePoint can report either way.
+      lists.forEach((l) => { l.exists = true; });
+    }
     return { lists, ready: lists.every((l) => l.exists && l.missingColumns.length === 0) };
   }
 
@@ -367,11 +402,20 @@ export class OnboardingService {
       if (!res.ok) return null;
       return (await res.json()).EffectiveBasePermissions;
     };
-    const [web, hires, tasks, templates] = await Promise.all([
+    const myGroupIds = async (): Promise<number[]> => {
+      const res = await this.send('GET', `${this.web}/_api/web/currentuser/groups?$select=Id`);
+      return res.ok ? ((await res.json()).value as { Id: number }[]).map((g) => g.Id) : [];
+    };
+    const taskGroupId = async (): Promise<number> => {
+      try { return (await this.getGroupIds()).taskOwners; } catch { return 0; }
+    };
+    const [web, hires, tasks, templates, assigneesId, mine] = await Promise.all([
       read('/_api/web'),
       read(this.listPath('hires')),
       read(this.listPath('tasks')),
       read(this.listPath('templates')),
+      taskGroupId(),
+      myGroupIds(),
     ]);
     const has = (p: { Low: string } | null, bit: number): boolean => !!p && hasBit(p.Low, bit);
     this.rights = {
@@ -379,7 +423,14 @@ export class OnboardingService {
       canSubmitHires: has(hires, BIT_ADD_ITEMS) && has(tasks, BIT_ADD_ITEMS),
       canViewHires: has(hires, BIT_VIEW_ITEMS),
       canDeleteHires: has(hires, BIT_DELETE_ITEMS) && has(tasks, BIT_DELETE_ITEMS),
-      canWorkTasks: has(tasks, BIT_EDIT_ITEMS),
+      // Submitters can edit tasks (to change their own requests) but only task assignees and admins work them.
+      // Someone who can edit tasks but not submit is an assignee, even if they got in through a Microsoft 365
+      // or security group, which the direct membership list below would not show.
+      canWorkTasks: has(tasks, BIT_EDIT_ITEMS) && (
+        has(web, BIT_MANAGE_WEB)
+        || !(has(hires, BIT_ADD_ITEMS) && has(tasks, BIT_ADD_ITEMS))
+        || (assigneesId > 0 && mine.indexOf(assigneesId) >= 0)
+      ),
       canViewTemplates: has(templates, BIT_VIEW_ITEMS),
     };
     return this.rights;
@@ -429,7 +480,117 @@ export class OnboardingService {
   public async getFormFields(includeInactive = false, process: ProcessType | 'all' = DEFAULT_PROCESS): Promise<IFormField[]> {
     const filter = includeInactive ? '' : '&$filter=IsActive eq 1';
     const items = await this.getAll<any>(`${this.listPath('fields')}/items?$select=Id,Title,Process,FieldName,FieldType,Choices,IsRequired,HelpText,SortOrder,IsActive,IsCore&$orderby=SortOrder asc,Id asc&$top=500${filter}`);
-    return items.map((i) => this.mapFormField(i)).filter((f) => process === 'all' || f.process === process);
+    return items
+      .map((i) => this.mapFormField(i))
+      .filter((f) => f.fieldName.indexOf(RESERVED_PREFIX) !== 0)
+      .filter((f) => process === 'all' || f.process === process);
+  }
+
+  // ------------------------------------------------------------------------ announcements
+
+  /**
+   * Who is told about every new request, kept as one reserved row per process in the Form Fields list
+   * (submitters can read that list; only site owners can change it).  getFormFields hides these rows.
+   */
+  public async getAnnouncement(process: ProcessType): Promise<{ id?: number; to: string; fullDetails: boolean }> {
+    const items = await this.getAll<any>(`${this.listPath('fields')}/items?$select=Id,Process,FieldName,Choices,HelpText&$top=500`);
+    const row = items.filter((i) => i.FieldName === ANNOUNCE_FIELD && toProcess(i.Process) === process)[0];
+    if (!row) return { to: '', fullDetails: false };
+    return { id: row.Id, to: parseEmails(String(row.Choices || '')).join('; '), fullDetails: row.HelpText === 'full' };
+  }
+
+  public async saveAnnouncement(process: ProcessType, to: string, fullDetails: boolean): Promise<void> {
+    const current = await this.getAnnouncement(process);
+    const body = {
+      Title: 'Announcement recipients (used by the app, do not delete)',
+      Process: process,
+      FieldName: ANNOUNCE_FIELD,
+      FieldType: 'Note',
+      Choices: parseEmails(to).join('\n'),
+      IsRequired: false,
+      HelpText: fullDetails ? 'full' : 'basic',
+      SortOrder: 9999,
+      IsActive: false,
+      IsCore: true,
+    };
+    if (current.id) await this.mergeItem('fields', current.id, body);
+    else await this.post(`${this.listPath('fields')}/items`, body);
+  }
+
+  /**
+   * Questions hidden from task assignees on their task, kept as a hidden row per process in the Form Fields list.
+   * This limits what the app shows.  Assignees can read the Hires list, so it is not a security boundary.
+   */
+  public async getAssigneeHidden(process: ProcessType): Promise<string[]> {
+    const items = await this.getAll<any>(`${this.listPath('fields')}/items?$select=Id,Process,FieldName,Choices&$top=500`);
+    const row = items.filter((i) => i.FieldName === ASSIGNEE_HIDDEN_FIELD && toProcess(i.Process) === process)[0];
+    return row ? String(row.Choices || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean) : [];
+  }
+
+  public async saveAssigneeHidden(process: ProcessType, hidden: string[]): Promise<void> {
+    const items = await this.getAll<any>(`${this.listPath('fields')}/items?$select=Id,Process,FieldName&$top=500`);
+    const row = items.filter((i) => i.FieldName === ASSIGNEE_HIDDEN_FIELD && toProcess(i.Process) === process)[0];
+    const body = {
+      Title: 'Hidden from task assignees (used by the app, do not delete)',
+      Process: process,
+      FieldName: ASSIGNEE_HIDDEN_FIELD,
+      FieldType: 'Note',
+      Choices: hidden.join('\n'),
+      IsRequired: false,
+      HelpText: '',
+      SortOrder: 9999,
+      IsActive: false,
+      IsCore: true,
+    };
+    if (row) await this.mergeItem('fields', row.Id, body);
+    else await this.post(`${this.listPath('fields')}/items`, body);
+  }
+
+  /** The answers a task assignee may see for a request: every question except the ones an admin hid.  Empty answers are left out. */
+  public async getHireDetails(hireId: number, process: ProcessType): Promise<{ label: string; text: string }[]> {
+    const [fields, hidden] = await Promise.all([this.getFormFields(false, process), this.getAssigneeHidden(process).catch(() => [] as string[])]);
+    const hire = await this.getHire(hireId, fields);
+    return fields
+      .filter((f) => f.fieldName !== 'Title' && hidden.indexOf(f.fieldName) < 0)
+      .map((f) => {
+        const v = hire.values[f.fieldName];
+        const text = f.type === 'Date' && typeof v === 'string' ? formatDate(v) : valueAsStrings(v, f.type).join(', ');
+        return { label: f.label, text };
+      })
+      .filter((r) => r.text);
+  }
+
+  /** Tells the announcement list about a new request: one email, no tasks attached.  Never throws. */
+  private async announceRequest(hire: IHire, fields: IFormField[]): Promise<{ sent: number; warnings: string[]; blocked: string }> {
+    let setting: { to: string; fullDetails: boolean };
+    try {
+      setting = await this.getAnnouncement(hire.process);
+    } catch (e) {
+      return { sent: 0, warnings: [`Could not read the announcement list: ${(e as Error).message}`], blocked: '' };
+    }
+    const to = parseEmails(setting.to);
+    if (to.length === 0) return { sent: 0, warnings: [], blocked: '' };
+
+    const show = (v: FieldValue, f: IFormField): string =>
+      f.type === 'Date' && typeof v === 'string' ? formatDate(v) : valueAsStrings(v, f.type).join(', ');
+    // Basic: only the work details a team needs.  Full: every answer on the form.
+    const basicNames = [MANAGER_FIELD, 'JobTitle', 'Department'];
+    const chosen = fields.filter((f) => f.process === hire.process && f.fieldName !== 'Title' && f.active
+      && (setting.fullDetails || basicNames.indexOf(f.fieldName) >= 0));
+    const rows = chosen
+      .map((f) => ({ label: f.label, text: show(hire.values[f.fieldName], f) }))
+      .filter((r) => r.text)
+      .map((r) => `<li><strong>${htmlEscape(r.label)}:</strong> ${htmlEscape(r.text)}</li>`)
+      .join('');
+    try {
+      const mail = await this.composeEmail('announcement', hire.process, { ...this.hireVars(hire), ...(await this.answerVars(hire)) },
+        { details: rows ? `<ul>${rows}</ul>` : '', link: this.linkBlock('announcement') });
+      await this.sendEmail(to, mail.subject, mail.html);
+      return { sent: to.length, warnings: [], blocked: '' };
+    } catch (e) {
+      if ((e as { blocked?: boolean }).blocked) return { sent: 0, warnings: [], blocked: (e as Error).message };
+      return { sent: 0, warnings: [`Could not send the announcement: ${(e as Error).message}`], blocked: '' };
+    }
   }
 
   private mapFormField(i: any): IFormField {
@@ -531,7 +692,7 @@ export class OnboardingService {
 
   public async getTemplates(includeInactive = true, process: ProcessType | 'all' = DEFAULT_PROCESS): Promise<ITaskTemplate[]> {
     const filter = includeInactive ? '' : '&$filter=IsActive eq 1';
-    const items = await this.getAll<any>(`${this.listPath('templates')}/items?$select=Id,Title,Process,AssignedTo/Id,AssignedTo/Title,AssignedTo/EMail,AssignToManager,DueOffsetDays,BusinessDays,Instructions,ConditionField,ConditionValue,IsActive,SortOrder&$expand=AssignedTo&$orderby=SortOrder asc,Id asc&$top=500${filter}`);
+    const items = await this.getAll<any>(`${this.listPath('templates')}/items?$select=Id,Title,Process,AssignedTo/Id,AssignedTo/Title,AssignedTo/EMail,AssignToManager,DueOffsetDays,BusinessDays,Instructions,AlsoNotify,ConditionField,ConditionValue,IsActive,SortOrder&$expand=AssignedTo&$orderby=SortOrder asc,Id asc&$top=500${filter}`);
     return items.filter((i) => process === 'all' || toProcess(i.Process) === process).map((i) => ({
       id: i.Id,
       process: toProcess(i.Process),
@@ -541,6 +702,7 @@ export class OnboardingService {
       dueOffsetDays: Number(i.DueOffsetDays) || 0,
       businessDays: !!i.BusinessDays,
       instructions: i.Instructions || '',
+      alsoNotify: i.AlsoNotify || '',
       conditionField: i.ConditionField || '',
       conditionValues: String(i.ConditionValue || '').split('|').map((s) => s.trim()).filter(Boolean),
       active: i.IsActive !== false,
@@ -558,6 +720,7 @@ export class OnboardingService {
       DueOffsetDays: t.dueOffsetDays,
       BusinessDays: !!t.businessDays,
       Instructions: t.instructions,
+      AlsoNotify: parseEmails(t.alsoNotify).join('; ').slice(0, 255),
       ConditionField: t.conditionField,
       ConditionValue: t.conditionValues.join('|'),
       IsActive: t.active,
@@ -706,6 +869,14 @@ export class OnboardingService {
       (err as any).hireSaved = true;
       throw err;
     }
+    // The announcement goes out once per submission (not on a later "create missing tasks" run).
+    if (!result.emailBlocked) {
+      progress('Notifying the announcement list…');
+      const a = await this.announceRequest(hire, fields);
+      result.emailsSent += a.sent;
+      result.emailWarnings = result.emailWarnings.concat(a.warnings);
+      if (a.blocked) result.emailBlocked = a.blocked;
+    }
     // generateTasks sets the flag on the saved item; reflect that on the copy we hand back.
     return { hire: { ...hire, tasksGenerated: result.skipped.length === 0 }, result };
   }
@@ -731,7 +902,8 @@ export class OnboardingService {
     const notify = [manager && typeof manager === 'object' && !Array.isArray(manager) ? (manager as IPerson).email : '', me.email]
       .filter((e, i, all) => !!e && all.indexOf(e) === i).join(';').slice(0, 255);
 
-    const result: IGenerateResult = { created: [], alreadyExisting: 0, skipped: [], emailsSent: 0, emailWarnings: [] };
+    const result: IGenerateResult = { created: [], alreadyExisting: 0, skipped: [], emailsSent: 0, emailWarnings: [], emailBlocked: '' };
+    const copies: Record<string, ITask[]> = {};
     let n = 0;
     for (const p of planned) {
       n++;
@@ -759,7 +931,7 @@ export class OnboardingService {
         NotifyOnDone: notify,
       };
       const row = await this.post(`${this.listPath('tasks')}/items`, body);
-      result.created.push({
+      const made: ITask = {
         id: row.Id,
         process: hire.process,
         title: p.template.title,
@@ -774,6 +946,11 @@ export class OnboardingService {
         completedBy: '',
         templateId: p.template.id ?? 0,
         notifyOnDone: notify,
+      };
+      result.created.push(made);
+      parseEmails(p.template.alsoNotify).forEach((addr) => {
+        const key = addr.toLowerCase();
+        (copies[key] = copies[key] || []).push(made);
       });
     }
 
@@ -786,6 +963,13 @@ export class OnboardingService {
       const mail = await this.notifyAssignees(hire, result.created);
       result.emailsSent = mail.sent;
       result.emailWarnings = mail.warnings;
+      result.emailBlocked = mail.blocked;
+      if (!mail.blocked) {
+        const extra = await this.notifyCopies(hire, copies);
+        result.emailsSent += extra.sent;
+        result.emailWarnings = result.emailWarnings.concat(extra.warnings);
+        result.emailBlocked = extra.blocked;
+      }
     }
     return result;
   }
@@ -874,10 +1058,10 @@ export class OnboardingService {
       if (all.length === 0 || all.some((t) => t.status !== 'Complete')) return;
       const to = (task.notifyOnDone || '').split(';').map((s) => s.trim()).filter(Boolean);
       if (to.length === 0) return;
-      const word = PROCESS_INFO[task.process].word;
-      await this.sendEmail(to, `All ${word} tasks are done for ${task.hireName}`,
-        `<p>Every ${word} task for <strong>${htmlEscape(task.hireName)}</strong> is now complete.</p>` +
-        `<p><a href="${esc(this.pageUrl)}">Open Smart Onboarding</a></p>`);
+      const mail = await this.composeEmail('allDone', task.process,
+        { name: task.hireName, process: task.process, processWord: PROCESS_INFO[task.process].word },
+        { link: this.linkBlock('allDone') });
+      await this.sendEmail(to, mail.subject, mail.html);
     } catch { /* the task is already saved; a missed courtesy email is not worth an error */ }
   }
 
@@ -888,9 +1072,15 @@ export class OnboardingService {
     const moved: ITask = { ...task, assignedTo: person };
     if (person.email) {
       try {
-        await this.sendEmail([person.email], `${task.process}: a task for ${task.hireName}`,
-          `<p>Hi ${htmlEscape(person.title)},</p><p>The task <strong>${htmlEscape(task.title)}</strong> for ${htmlEscape(task.hireName)} was assigned to you` +
-          `${task.dueDate ? ', due ' + htmlEscape(formatDate(task.dueDate)) : ''}.</p><p><a href="${esc(this.pageUrl)}">Open your tasks</a></p>`);
+        const mail = await this.composeEmail('reassigned', task.process, {
+          assignee: person.title,
+          name: task.hireName,
+          taskTitle: task.title,
+          dueText: task.dueDate ? ', due ' + formatDate(task.dueDate) : '',
+          process: task.process,
+          processWord: PROCESS_INFO[task.process].word,
+        }, { link: this.linkBlock('reassigned') });
+        await this.sendEmail([person.email], mail.subject, mail.html);
       } catch { /* assignment already saved */ }
     }
     return moved;
@@ -901,24 +1091,225 @@ export class OnboardingService {
     const source = await this.getTemplates(true, from);
     const existing = await this.getTemplates(true, to);
     let order = existing.reduce((m, t) => Math.max(m, t.sortOrder), 0);
+    let copied = 0;
     for (const t of source) {
       order += 10;
-      await this.saveTemplate({ ...t, id: undefined, process: to, sortOrder: order });
+      try {
+        await this.saveTemplate({ ...t, id: undefined, process: to, sortOrder: order });
+      } catch (e) {
+        throw new Error(`Copied ${copied} of ${source.length} default tasks before this failed: ${(e as Error).message}  Delete the ${copied} that were added before trying again.`);
+      }
+      copied++;
     }
     return source.length;
   }
 
+  // --------------------------------------------------------------------------- email wording
+
+  // Custom wording is kept as hidden rows in the Form Fields list: the subject in Help text, the message in
+  // Choices.  No row means the built-in wording.  Read once, then cached until it is changed here.
+  private wordingCache: Record<string, { id: number; wording: IEmailWording }> | undefined;
+
+  private async loadWording(): Promise<Record<string, { id: number; wording: IEmailWording }>> {
+    if (this.wordingCache) return this.wordingCache;
+    const found: Record<string, { id: number; wording: IEmailWording }> = {};
+    try {
+      const items = await this.getAll<any>(`${this.listPath('fields')}/items?$select=Id,Process,FieldName,Choices,HelpText&$top=500`);
+      items.filter((i) => String(i.FieldName || '').indexOf(EMAIL_FIELD_PREFIX) === 0).forEach((i) => {
+        const type = String(i.FieldName).substring(EMAIL_FIELD_PREFIX.length);
+        if (String(i.HelpText || '').trim() && String(i.Choices || '').trim()) {
+          found[`${type}|${toProcess(i.Process)}`] = { id: i.Id, wording: { subject: String(i.HelpText), body: String(i.Choices) } };
+        }
+      });
+    } catch { /* sending must never fail because the wording could not be read: use the built-in wording */ }
+    this.wordingCache = found;
+    return found;
+  }
+
+  /** The wording in use for one email and process, and whether an admin changed it. */
+  public async getEmailWording(type: EmailType, process: ProcessType): Promise<{ wording: IEmailWording; custom: boolean }> {
+    const custom = (await this.loadWording())[`${type}|${process}`];
+    return custom ? { wording: custom.wording, custom: true } : { wording: DEFAULT_EMAILS[type][process], custom: false };
+  }
+
+  /** Saves new wording.  Throws a message an admin can act on when it cannot be used. */
+  public async saveEmailWording(type: EmailType, process: ProcessType, wording: IEmailWording): Promise<void> {
+    const problem = validateWording(type, wording, await this.answerNames(process));
+    if (problem) throw new Error(problem);
+    const items = await this.getAll<any>(`${this.listPath('fields')}/items?$select=Id,Process,FieldName&$top=500`);
+    const name = EMAIL_FIELD_PREFIX + type;
+    const row = items.filter((i) => i.FieldName === name && toProcess(i.Process) === process)[0];
+    const body = {
+      Title: 'Email wording (used by the app, do not delete)',
+      Process: process,
+      FieldName: name,
+      FieldType: 'Note',
+      Choices: wording.body,
+      IsRequired: false,
+      HelpText: wording.subject,
+      SortOrder: 9999,
+      IsActive: false,
+      IsCore: true,
+    };
+    if (row) await this.mergeItem('fields', row.Id, body);
+    else await this.post(`${this.listPath('fields')}/items`, body);
+    this.wordingCache = undefined;
+  }
+
+  /** Goes back to the built-in wording. */
+  public async resetEmailWording(type: EmailType, process: ProcessType): Promise<void> {
+    const items = await this.getAll<any>(`${this.listPath('fields')}/items?$select=Id,Process,FieldName&$top=500`);
+    const name = EMAIL_FIELD_PREFIX + type;
+    for (const row of items.filter((i) => i.FieldName === name && toProcess(i.Process) === process)) await this.deleteItem('fields', row.Id);
+    this.wordingCache = undefined;
+  }
+
+  /** The form questions an email about a request can use as {answer_...} placeholders. */
+  public async getAnswerFields(process: ProcessType): Promise<IFormField[]> {
+    try {
+      return (await this.getFormFields(true, process)).filter((f) => f.fieldName !== 'Title');
+    } catch {
+      return [];
+    }
+  }
+
+  /** Question names, or undefined when they could not be read (then any {answer_...} name is accepted). */
+  private async answerNames(process: ProcessType): Promise<string[] | undefined> {
+    const f = await this.getAnswerFields(process);
+    return f.length > 0 ? f.map((x) => x.fieldName) : undefined;
+  }
+
+  /** Every answer on a request as {answer_FieldName} values.  Questions in `hidden` come out empty. */
+  private async answerVars(hire: IHire, hidden: string[] = []): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const f of await this.getAnswerFields(hire.process)) {
+      const v = hire.values[f.fieldName];
+      out[ANSWER_PREFIX + f.fieldName] = hidden.indexOf(f.fieldName) >= 0 ? ''
+        : f.type === 'Date' && typeof v === 'string' ? formatDate(v) : valueAsStrings(v, f.type).join(', ');
+    }
+    return out;
+  }
+
+  private async composeEmail(type: EmailType, process: ProcessType, text: Record<string, string>, blocks: Record<string, string>): Promise<{ subject: string; html: string }> {
+    return renderEmail((await this.getEmailWording(type, process)).wording, text, blocks);
+  }
+
+  /** Sends the given wording to the signed-in person with example values, so an admin can see it as it will arrive. */
+  public async sendSampleEmail(type: EmailType, process: ProcessType, wording: IEmailWording): Promise<{ to: string }> {
+    const answers = await this.getAnswerFields(process);
+    const problem = validateWording(type, wording, answers.map((f) => f.fieldName));
+    if (problem) throw new Error(problem);
+    const me = await this.getCurrentUser();
+    if (!me.email) throw new Error('Your account has no email address, so there is nowhere to send the test.');
+    const sample = sampleValues(type, process, answers);
+    const mail = renderEmail(wording, sample.text, { ...sample.blocks, link: this.linkBlock(type) });
+    this.senderCache = undefined;
+    await this.sendEmail([me.email], '[Test] ' + mail.subject, mail.html);
+    return { to: me.email };
+  }
+
   // --------------------------------------------------------------------------------- email
 
+  // The shared mailbox to send from is a site-wide setting kept as a hidden row in the Form Fields list.
+  private senderCache: string | undefined;
+
+  /** The shared mailbox emails are sent from, or '' to send as the signed-in person. */
+  public async getSenderMailbox(): Promise<string> {
+    const items = await this.getAll<any>(`${this.listPath('fields')}/items?$select=Id,Process,FieldName,Choices&$top=500`);
+    const row = items.filter((i) => i.FieldName === SENDER_FIELD)[0];
+    return row ? String(row.Choices || '').trim() : '';
+  }
+
+  public async saveSenderMailbox(mailbox: string): Promise<void> {
+    const value = mailbox.trim();
+    const items = await this.getAll<any>(`${this.listPath('fields')}/items?$select=Id,FieldName&$top=500`);
+    const row = items.filter((i) => i.FieldName === SENDER_FIELD)[0];
+    const body = {
+      Title: 'Send emails from (used by the app, do not delete)',
+      Process: 'Onboarding',
+      FieldName: SENDER_FIELD,
+      FieldType: 'Text',
+      Choices: value,
+      IsRequired: false,
+      HelpText: '',
+      SortOrder: 9999,
+      IsActive: false,
+      IsCore: true,
+    };
+    if (row) await this.mergeItem('fields', row.Id, body);
+    else await this.post(`${this.listPath('fields')}/items`, body);
+    this.senderCache = value;
+  }
+
+  /** Sends one test email to the signed-in person, using the current sender setting.  Throws with the reason on failure. */
+  public async sendTestEmail(): Promise<{ to: string; from: string }> {
+    const me = await this.getCurrentUser();
+    if (!me.email) throw new Error('Your account has no email address, so there is nowhere to send the test.');
+    this.senderCache = undefined;
+    await this.sendEmail([me.email], 'Smart Onboarding test email',
+      '<p>This is a test email from Smart Onboarding.  If you can read it, email notifications are working.</p>');
+    return { to: me.email, from: (await this.currentSender()) || 'you' };
+  }
+
+  private async currentSender(): Promise<string> {
+    if (this.senderCache === undefined) {
+      try { this.senderCache = await this.getSenderMailbox(); } catch { this.senderCache = ''; }
+    }
+    return this.senderCache;
+  }
+
   private async sendEmail(to: string[], subject: string, html: string): Promise<void> {
-    await this.post('/_api/SP.Utilities.Utility.SendEmail', {
-      properties: {
-        __metadata: { type: 'SP.Utilities.EmailProperties' },
-        To: { results: to },
-        Subject: subject,
-        Body: html,
-      },
-    }, 'verbose');
+    // SharePoint's SendEmail API was retired, so mail goes through Microsoft Graph as the signed-in
+    // person.  This needs the Mail.Send permission approved in SharePoint admin center > API access.
+    // "Blocked" means email cannot work for this sender at all (permission, mailbox or sign-in), so
+    // callers stop trying the rest of the batch and report one calm note instead of one error per person.
+    const blockedError = (message: string): Error => Object.assign(new Error(message), { blocked: true });
+    const detail = (e: unknown): string => {
+      const err = e as { message?: string; statusCode?: number; code?: string; body?: { error?: { code?: string; message?: string } } };
+      const code = err.code || err.body?.error?.code;
+      const text = err.message || err.body?.error?.message || String(e);
+      return [err.statusCode ? `HTTP ${err.statusCode}` : '', code || '', text].filter(Boolean).join(' / ');
+    };
+
+    // Step 1: get a Microsoft Graph token.  This fails when the Mail.Send request was never approved.
+    let client;
+    try {
+      client = await this.context.msGraphClientFactory.getClient('3');
+    } catch (e) {
+      throw blockedError(`Could not get a Microsoft Graph token, so the Mail.Send permission is probably not approved yet.  A tenant admin must approve "Microsoft Graph - Mail.Send" in SharePoint admin center > Advanced > API access, and the person may need to sign out and back in.  (${detail(e)})`);
+    }
+
+    // Step 2: send.  Optionally from a shared mailbox (the sender needs Send As on it, plus Mail.Send.Shared).
+    const from = (await this.currentSender()).trim();
+    try {
+      await client.api(from ? `/users/${encodeURIComponent(from)}/sendMail` : '/me/sendMail').post({
+        message: {
+          subject,
+          body: { contentType: 'HTML', content: html },
+          toRecipients: to.map((address) => ({ emailAddress: { address } })),
+        },
+        saveToSentItems: false,
+      });
+    } catch (e) {
+      const d = detail(e);
+      const err = e as { statusCode?: number; code?: string };
+      if (/MailboxNotEnabledForRESTAPI|MailboxNotSupportedForRESTAPI|MailboxNotFound|ResourceNotFound/i.test(d)) {
+        throw blockedError(`The person who sent this has no Exchange Online mailbox that Microsoft Graph can send from.  (${d})`);
+      }
+      if (err.statusCode === 401) {
+        throw blockedError(`The Microsoft Graph sign-in expired or was rejected.  Refresh the page and try again.  (${d})`);
+      }
+      if (err.statusCode === 403 && from) {
+        throw blockedError(`Microsoft Graph refused to send from the shared mailbox ${from}.  Check that "Microsoft Graph - Mail.Send.Shared" is Approved in SharePoint admin center > Advanced > API access, and that the person who triggered this has Send As permission on the mailbox in Exchange.  (${d})`);
+      }
+      if (err.statusCode === 403) {
+        throw blockedError(`Microsoft Graph refused to send.  The token reached Graph but does not carry the Mail.Send permission (or a policy such as Conditional Access blocked it).  Check that "Microsoft Graph - Mail.Send" is Approved in SharePoint admin center > Advanced > API access, then sign out and back in.  (${d})`);
+      }
+      if (err.statusCode === 429 || (err.statusCode && err.statusCode >= 500)) {
+        throw new Error(`Microsoft Graph is busy or unavailable right now.  Try again in a few minutes.  (${d})`);
+      }
+      throw new Error(`Microsoft Graph could not send the email.  (${d})`);
+    }
   }
 
   private taskRowsHtml(tasks: ITask[]): string {
@@ -929,8 +1320,29 @@ export class OnboardingService {
     return `<ul>${rows.join('')}</ul>`;
   }
 
+  /** Values every email about a request can use. */
+  private hireVars(hire: IHire): Record<string, string> {
+    const d = this.referenceDate(hire);
+    const m = hire.values[MANAGER_FIELD];
+    return {
+      name: hire.name,
+      date: d ? formatDate(d) : '',
+      manager: m && typeof m === 'object' && !Array.isArray(m) ? (m as IPerson).title : '',
+      process: hire.process,
+      processWord: PROCESS_INFO[hire.process].word,
+    };
+  }
+
+  private countVars(n: number): Record<string, string> {
+    return { taskCount: String(n), taskWord: n === 1 ? 'task' : 'tasks', tasksPhrase: n === 1 ? 'a task' : n + ' tasks', wasWere: n === 1 ? 'was' : 'were' };
+  }
+
+  private linkBlock(type: EmailType): string {
+    return `<a href="${esc(this.pageUrl)}">${htmlEscape(emailTypeInfo(type).linkText)}</a>`;
+  }
+
   /** One email per person listing the tasks just assigned to them. */
-  private async notifyAssignees(hire: IHire, tasks: ITask[]): Promise<{ sent: number; warnings: string[] }> {
+  private async notifyAssignees(hire: IHire, tasks: ITask[]): Promise<{ sent: number; warnings: string[]; blocked: string }> {
     const byPerson: Record<number, { person: IPerson; tasks: ITask[] }> = {};
     tasks.forEach((t) => {
       if (!t.assignedTo) return;
@@ -938,33 +1350,50 @@ export class OnboardingService {
       entry.tasks.push(t);
     });
     let sent = 0;
+    let blocked = '';
     const warnings: string[] = [];
-    const startDate = this.referenceDate(hire);
-    const info = PROCESS_INFO[hire.process];
-    const when = startDate ? ' ' + htmlEscape(formatDate(startDate)) : '';
-    const lead = hire.process === 'Offboarding'
-      ? `${htmlEscape(hire.name)} is leaving${startDate ? '; their last day is' + when : ''}.  `
-      : `${htmlEscape(hire.name)} is joining${startDate ? ' on' + when : ''}.  `;
+    const answers = await this.answerVars(hire, await this.getAssigneeHidden(hire.process).catch(() => [] as string[]));
     for (const key of Object.keys(byPerson)) {
       const { person, tasks: mine } = byPerson[Number(key)];
       if (!person.email) {
         warnings.push(`${person.title} has no email address on file.`);
         continue;
       }
-      const html =
-        `<p>Hi ${htmlEscape(person.title)},</p>` +
-        `<p>${lead}` +
-        `You have ${mine.length} ${info.word} ${mine.length === 1 ? 'task' : 'tasks'}:</p>` +
-        this.taskRowsHtml(mine) +
-        `<p><a href="${esc(this.pageUrl)}">Open your tasks</a> to view the details and mark them complete.</p>`;
       try {
-        await this.sendEmail([person.email], `${hire.process}: ${mine.length === 1 ? 'a task' : mine.length + ' tasks'} for ${hire.name}`, html);
+        const mail = await this.composeEmail('assignment', hire.process,
+          { ...this.hireVars(hire), ...answers, ...this.countVars(mine.length), assignee: person.title },
+          { taskList: this.taskRowsHtml(mine), link: this.linkBlock('assignment') });
+        await this.sendEmail([person.email], mail.subject, mail.html);
         sent++;
       } catch (e) {
+        if ((e as { blocked?: boolean }).blocked) { blocked = (e as Error).message; break; }
         warnings.push(`Could not email ${person.title}: ${(e as Error).message}`);
       }
     }
-    return { sent, warnings };
+    return { sent, warnings, blocked };
+  }
+
+  /** One email per "Also notify" address, listing the new tasks that name it.  Copies only: the assignee owns the task. */
+  private async notifyCopies(hire: IHire, copies: Record<string, ITask[]>): Promise<{ sent: number; warnings: string[]; blocked: string }> {
+    let sent = 0;
+    let blocked = '';
+    const warnings: string[] = [];
+    const answers = await this.answerVars(hire, await this.getAssigneeHidden(hire.process).catch(() => [] as string[]));
+    for (const addr of Object.keys(copies)) {
+      const tasks = copies[addr];
+      const rows = tasks.map((t) => `<li><strong>${htmlEscape(t.title)}</strong> &mdash; assigned to ${htmlEscape(t.assignedTo ? t.assignedTo.title : 'no one')}, due ${t.dueDate ? htmlEscape(formatDate(t.dueDate)) : 'no due date'}</li>`).join('');
+      try {
+        const mail = await this.composeEmail('alsoNotify', hire.process,
+          { ...this.hireVars(hire), ...answers, ...this.countVars(tasks.length) },
+          { taskList: `<ul>${rows}</ul>`, link: this.linkBlock('alsoNotify') });
+        await this.sendEmail([addr], mail.subject, mail.html);
+        sent++;
+      } catch (e) {
+        if ((e as { blocked?: boolean }).blocked) { blocked = (e as Error).message; break; }
+        warnings.push(`Could not email ${addr}: ${(e as Error).message}`);
+      }
+    }
+    return { sent, warnings, blocked };
   }
 
   /** Emails each person who has overdue open tasks.  Returns how many people were emailed. */
@@ -981,16 +1410,19 @@ export class OnboardingService {
     return byPerson;
   }
 
-  /** How many people and tasks a reminder run would cover, so an admin can confirm first. */
-  public async previewOverdueReminders(): Promise<{ people: number; tasks: number }> {
+  /** Who a reminder run would email and how many tasks each has, so an admin can confirm first. */
+  public async previewOverdueReminders(): Promise<{ people: number; tasks: number; recipients: { name: string; email: string; tasks: number }[] }> {
     const by = await this.overdueByPerson();
-    const keys = Object.keys(by);
-    return { people: keys.length, tasks: keys.reduce((n, k) => n + by[Number(k)].tasks.length, 0) };
+    const recipients = Object.keys(by)
+      .map((k) => ({ name: by[Number(k)].person.title, email: by[Number(k)].person.email, tasks: by[Number(k)].tasks.length }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return { people: recipients.length, tasks: recipients.reduce((n, r) => n + r.tasks, 0), recipients };
   }
 
-  public async sendOverdueReminders(): Promise<{ sent: number; warnings: string[] }> {
+  public async sendOverdueReminders(): Promise<{ sent: number; warnings: string[]; blocked: string }> {
     const byPerson = await this.overdueByPerson();
     let sent = 0;
+    let blocked = '';
     const warnings: string[] = [];
     for (const key of Object.keys(byPerson)) {
       const { person, tasks } = byPerson[Number(key)];
@@ -1002,16 +1434,19 @@ export class OnboardingService {
       const hasOff = tasks.some((t) => t.process === 'Offboarding');
       const hasOn = tasks.some((t) => t.process !== 'Offboarding');
       const word = hasOff && hasOn ? 'onboarding and offboarding' : hasOff ? 'offboarding' : 'onboarding';
-      const html = `<p>Hi ${htmlEscape(person.title)},</p><p>These ${word} tasks are overdue:</p><ul>${rows}</ul><p><a href="${esc(this.pageUrl)}">Open your tasks</a> to finish them.</p>`;
       try {
-        await this.sendEmail([person.email], `Overdue ${word} ${tasks.length === 1 ? 'task' : 'tasks'} (${tasks.length})`, html);
+        const mail = await this.composeEmail('reminder', hasOn ? 'Onboarding' : 'Offboarding',
+          { assignee: person.title, processWord: word, ...this.countVars(tasks.length) },
+          { taskList: `<ul>${rows}</ul>`, link: this.linkBlock('reminder') });
+        await this.sendEmail([person.email], mail.subject, mail.html);
         sent++;
         for (const t of tasks) await this.mergeItem('tasks', t.id, { LastReminded: toSharePointDate(todayDateOnly()) });
       } catch (e) {
+        if ((e as { blocked?: boolean }).blocked) { blocked = (e as Error).message; break; }
         warnings.push(`Could not email ${person.title}: ${(e as Error).message}`);
       }
     }
-    return { sent, warnings };
+    return { sent, warnings, blocked };
   }
 
   // ----------------------------------------------------------------------------------- setup
@@ -1092,7 +1527,7 @@ export class OnboardingService {
     const haveTemplates = await this.getTemplates(true, 'all');
     for (const [proc, defs] of [['Onboarding', STARTER_TEMPLATES], ['Offboarding', STARTER_OFFBOARDING_TEMPLATES]] as [ProcessType, ITaskTemplate[]][]) {
       if (haveTemplates.some((t) => t.process === proc)) continue;
-      onStep(`Adding starter ${PROCESS_INFO[proc].word} task templates…`);
+      onStep(`Adding starter ${PROCESS_INFO[proc].word} default tasks…`);
       for (const t of defs) await this.saveTemplate(t);
     }
     // Make sure each existing question has its column (covers a setup that stopped part-way).
@@ -1104,13 +1539,31 @@ export class OnboardingService {
       }
     }
 
+    // New columns are meant to land in each list's default view already, but a view made earlier (or
+    // by a build that did not add them) can be missing some.  Show every column.  Never fatal.
+    for (const key of ['hires', 'tasks', 'templates', 'fields'] as ListKey[]) {
+      try {
+        await this.showAllColumns(key, onStep);
+      } catch (e) {
+        onStep(`Could not update the view of ${LIST_TITLES[key]}: ${(e as Error).message}`);
+      }
+    }
+
     await this.applyPermissions(false, onStep);
     this.rights = undefined;
   }
 
-  private async ensureGroup(title: string, description: string): Promise<number> {
+  private async ensureGroup(title: string, description: string, legacyTitle?: string): Promise<number> {
     const res = await this.send('GET', `${this.web}/_api/web/sitegroups/getbyname('${odataString(title)}')?$select=Id`);
     if (res.ok) return (await res.json()).Id as number;
+    if (legacyTitle) {
+      // Keep the members and permissions of a group created under the old name.
+      const old = await this.send('GET', `${this.web}/_api/web/sitegroups/getbyname('${odataString(legacyTitle)}')?$select=Id`);
+      if (old.ok) {
+        await this.post(`/_api/web/sitegroups/getbyname('${odataString(legacyTitle)}')`, { __metadata: { type: 'SP.Group' }, Title: title }, 'verbose', { 'X-HTTP-Method': 'MERGE', 'IF-MATCH': '*' });
+        return (await old.json()).Id as number;
+      }
+    }
     const created = await this.post('/_api/web/sitegroups', {
       __metadata: { type: 'SP.Group' },
       Title: title,
@@ -1132,40 +1585,58 @@ export class OnboardingService {
       return res.ok ? ((await res.json()).Id as number) : 0;
     };
     const owners = await this.getJson<any>('/_api/web/associatedownergroup?$select=Id');
-    const [submitters, taskOwners] = await Promise.all([get(GROUP_SUBMITTERS), get(GROUP_TASK_OWNERS)]);
+    const [submitters, taskOwners] = await Promise.all([get(GROUP_SUBMITTERS), get(GROUP_TASK_OWNERS).then((id) => id || get(LEGACY_GROUP_TASK_OWNERS))]);
     return { submitters, taskOwners, owners: owners.Id };
   }
 
   /**
    * Creates the two groups and sets each list's permissions:
    *
-   *   Hires      owners: full control   Submitters: contribute  (task owners cannot read it: it holds personal details)
-   *   Tasks      owners: full control   Submitters: contribute  Task Owners: contribute
+   *   Hires      owners: full control   Submitters: contribute  Task Assignees: read (so they can see the details they need)
+   *   Tasks      owners: full control   Submitters: contribute  Task Assignees: contribute
    *   Templates  owners: full control   Submitters: read
-   *   Questions  owners: full control   Submitters: read        Task Owners: read
+   *   Questions  owners: full control   Submitters: read        Task Assignees: read
    *
    * `force` re-applies the layout to lists an admin had already customized.
    */
   public async applyPermissions(force: boolean, onStep: (message: string) => void): Promise<void> {
     onStep('Creating the permission groups…');
     const submitters = await this.ensureGroup(GROUP_SUBMITTERS, 'People who submit new hires in Smart Onboarding.');
-    const taskOwners = await this.ensureGroup(GROUP_TASK_OWNERS, 'People who are assigned and complete onboarding tasks.');
+    const taskOwners = await this.ensureGroup(GROUP_TASK_OWNERS, 'People who are assigned and complete onboarding tasks.', LEGACY_GROUP_TASK_OWNERS);
     const owners = (await this.getJson<any>('/_api/web/associatedownergroup?$select=Id')).Id as number;
     const reader = await this.roleDefinitionId(ROLE_READER);
     const contributor = await this.roleDefinitionId(ROLE_CONTRIBUTOR);
     const fullControl = await this.roleDefinitionId(ROLE_ADMINISTRATOR);
 
     const layout: Record<ListKey, { principal: number; role: number }[]> = {
-      hires: [{ principal: owners, role: fullControl }, { principal: submitters, role: contributor }],
+      hires: [{ principal: owners, role: fullControl }, { principal: submitters, role: contributor }, { principal: taskOwners, role: reader }],
       tasks: [{ principal: owners, role: fullControl }, { principal: submitters, role: contributor }, { principal: taskOwners, role: contributor }],
       templates: [{ principal: owners, role: fullControl }, { principal: submitters, role: reader }],
       fields: [{ principal: owners, role: fullControl }, { principal: submitters, role: reader }, { principal: taskOwners, role: reader }],
     };
 
+    // The groups also need to open the site and its pages.  Read here exposes nothing: the four lists
+    // above have their own permissions and do not inherit from the site.
+    onStep('Letting the groups open the site…');
+    const web = await this.getJson<{ HasUniqueRoleAssignments?: boolean }>('/_api/web?$select=HasUniqueRoleAssignments');
+    if (web.HasUniqueRoleAssignments === false) {
+      // A subsite that inherits its parent's permissions can't be given its own assignments without
+      // breaking that inheritance, so leave it to the owner.
+      onStep('This site inherits its permissions from a parent site.  Give both onboarding groups Read on the parent site so they can open this page.');
+    } else {
+      for (const principal of [submitters, taskOwners]) {
+        await this.post(`/_api/web/roleassignments/addroleassignment(principalid=${principal},roledefid=${reader})`);
+      }
+    }
+
     const keys: ListKey[] = ['hires', 'tasks', 'templates', 'fields'];
     for (const key of keys) {
       const info = await this.getJson<any>(`${this.listPath(key)}?$select=HasUniqueRoleAssignments`);
-      if (info.HasUniqueRoleAssignments && !force) continue;
+      if (info.HasUniqueRoleAssignments && !force) {
+        // Lists set up by an earlier build: only add what is new (assignees can read Hires), never remove anything.
+        if (key === 'hires') await this.post(`${this.listPath(key)}/roleassignments/addroleassignment(principalid=${taskOwners},roledefid=${reader})`);
+        continue;
+      }
       onStep(`Setting permissions on ${LIST_TITLES[key]}…`);
       await this.post(`${this.listPath(key)}/breakroleinheritance(copyRoleAssignments=false,clearSubscopes=true)`);
       for (const a of layout[key]) {
@@ -1174,13 +1645,44 @@ export class OnboardingService {
     }
   }
 
+  /** Adds every visible custom column to the list's default view, so nothing is hidden when the list is opened. */
+  private async showAllColumns(key: ListKey, onStep: (message: string) => void): Promise<void> {
+    const view = await this.getJson<{ Items?: string[] }>(`${this.listPath(key)}/DefaultView/ViewFields`);
+    const inView = (view.Items || []).map((n) => n.toLowerCase());
+    const fields = await this.getAll<any>(`${this.listPath(key)}/fields?$select=InternalName,Hidden,FromBaseType&$top=500`);
+    const missing = fields
+      .filter((f) => !f.Hidden && !f.FromBaseType && f.InternalName !== 'Title')
+      .map((f) => f.InternalName as string)
+      .filter((n) => inView.indexOf(n.toLowerCase()) < 0);
+    if (missing.length === 0) return;
+    onStep(`Showing ${missing.length} more ${missing.length === 1 ? 'column' : 'columns'} in the ${LIST_TITLES[key]} view…`);
+    for (const name of missing) {
+      await this.post(`${this.listPath(key)}/DefaultView/ViewFields/addviewfield('${odataString(name)}')`);
+    }
+  }
+
   /** Link to the SharePoint page where members of a group are managed. */
   public groupMembersUrl(groupId: number): string {
     return `${this.web}/_layouts/15/people.aspx?MembershipGroupId=${groupId}`;
   }
 
+  /**
+   * The address of a list's default view, as SharePoint reports it.  A list made through REST keeps the
+   * spaces in its title, so the address cannot be guessed from the name.
+   */
+  public async getListUrl(key: ListKey): Promise<string> {
+    try {
+      const j = await this.getJson<{ DefaultViewUrl?: string }>(`${this.listPath(key)}?$select=DefaultViewUrl`);
+      if (j.DefaultViewUrl) {
+        const m = /^(https?:\/\/[^/]+)/i.exec(this.web);
+        return (m ? m[1] : '') + encodeURI(decodeURI(j.DefaultViewUrl));
+      }
+    } catch { /* fall back to the guess below */ }
+    return this.listUrl(key);
+  }
+
   public listUrl(key: ListKey): string {
-    return `${this.web}/Lists/${LIST_TITLES[key].replace(/ /g, '')}`;
+    return `${this.web}/Lists/${encodeURIComponent(LIST_TITLES[key])}`;
   }
 
   /** Today's date helper re-exported for views that sort by it. */

@@ -11,6 +11,7 @@ import * as ReactDom from 'react-dom';
 import { App, AppTab } from './components/App';
 import { OnboardingService } from './services/OnboardingService';
 import { DEFAULT_BRAND, IBrandColors } from './utils/theme';
+import { parseLaunch } from './utils/launch';
 import * as strings from 'SmartOnboardingWebPartStrings';
 
 export interface ISmartOnboardingWebPartProps {
@@ -60,6 +61,7 @@ export default class SmartOnboardingWebPart extends BaseClientSideWebPart<ISmart
       defaultTab: this.properties.defaultTab ?? 'auto',
       brand: this._brand,
       isInverted: this._isInverted,
+      launch: parseLaunch(typeof window === 'undefined' ? '' : window.location.search),
     });
     ReactDom.render(element, this.domElement);
   }

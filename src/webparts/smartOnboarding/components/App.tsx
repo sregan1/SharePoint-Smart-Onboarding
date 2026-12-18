@@ -9,6 +9,7 @@ import {
   RendererProvider,
   Spinner,
   Tab,
+  Select,
   TabList,
   Text,
   createDOMRenderer,
@@ -26,6 +27,7 @@ import { NewHireView } from './NewHireView';
 import { HiresView } from './HiresView';
 import { AdminView } from './AdminView';
 import { SetupPanel } from './SetupPanel';
+import { ILaunch, VIEW_AS_LABELS, ViewAs, effectiveRights } from '../utils/launch';
 
 export type AppTab = 'tasks' | 'newHire' | 'hires' | 'admin';
 
@@ -79,6 +81,8 @@ export interface IAppProps {
   defaultTab: 'auto' | AppTab;
   brand: IBrandColors;
   isInverted: boolean;
+  /** What the page address asked for (form only, a starting tab). */
+  launch?: ILaunch;
 }
 
 interface IBoundaryState { error: Error | null }
@@ -105,12 +109,16 @@ class ErrorBoundary extends React.Component<{ children?: React.ReactNode }, IBou
 
 type Phase = 'loading' | 'error' | 'ready';
 
-const Shell: React.FC<IAppProps> = ({ service, defaultTab }) => {
+const Shell: React.FC<IAppProps> = ({ service, defaultTab: configuredTab, launch }) => {
+  const defaultTab = launch?.tab ?? configuredTab;
+  const formOnly = !!launch?.formOnly;
   const styles = useStyles();
   const [phase, setPhase] = React.useState<Phase>('loading');
   const [error, setError] = React.useState('');
   const [status, setStatus] = React.useState<ISetupStatus | null>(null);
-  const [rights, setRights] = React.useState<IUserRights | null>(null);
+  const [actualRights, setRights] = React.useState<IUserRights | null>(null);
+  const [viewAs, setViewAs] = React.useState<ViewAs>('actual');
+  const rights = actualRights ? effectiveRights(actualRights, viewAs) : null;
   const [me, setMe] = React.useState<IPerson | null>(null);
   const [myTasks, setMyTasks] = React.useState<ITask[]>([]);
   const [tab, setTab] = React.useState<AppTab | null>(null);
@@ -118,9 +126,10 @@ const Shell: React.FC<IAppProps> = ({ service, defaultTab }) => {
   const load = React.useCallback(async (): Promise<void> => {
     setPhase('loading');
     try {
-      const st = await service.getSetupStatus();
       const user = await service.getCurrentUser();
       const r = await service.getRights(true);
+      // Only a site owner can open all four lists, so anyone else is checked against the ones they can.
+      const st = await service.getSetupStatus(!r.isAdmin);
       let tasks: ITask[] = [];
       if (st.ready && r.canWorkTasks) tasks = await service.getTasks({ assignedToId: user.id });
       setStatus(st);
@@ -137,10 +146,10 @@ const Shell: React.FC<IAppProps> = ({ service, defaultTab }) => {
   React.useEffect(() => { void load(); }, [load]);
 
   const tabs: { key: AppTab; label: string }[] = [];
-  if (rights && status?.ready) {
+  if (rights && status?.ready && !formOnly) {
     if (rights.canWorkTasks) tabs.push({ key: 'tasks', label: 'My tasks' });
     if (rights.canSubmitHires) tabs.push({ key: 'newHire', label: 'New request' });
-    if (rights.canViewHires) tabs.push({ key: 'hires', label: 'People' });
+    if (rights.isAdmin) tabs.push({ key: 'hires', label: 'People' });
     if (rights.isAdmin) tabs.push({ key: 'admin', label: 'Admin' });
   }
 
@@ -155,9 +164,9 @@ const Shell: React.FC<IAppProps> = ({ service, defaultTab }) => {
   }
 
   const refreshTasks = React.useCallback(async (): Promise<void> => {
-    if (!me) return;
+    if (!me || !actualRights?.canWorkTasks) return;
     setMyTasks(await service.getTasks({ assignedToId: me.id }));
-  }, [service, me]);
+  }, [service, me, actualRights]);
 
   let content: React.ReactNode;
   if (phase === 'loading') {
@@ -173,13 +182,29 @@ const Shell: React.FC<IAppProps> = ({ service, defaultTab }) => {
       </MessageBar>
     );
   } else if (status && !status.ready) {
-    content = rights?.isAdmin ? (
+    content = actualRights?.isAdmin ? (
       <SetupPanel service={service} status={status} onDone={() => void load()} firstRun />
     ) : (
       <MessageBar intent="warning">
         <MessageBarBody>
           <MessageBarTitle>Onboarding isn't set up on this site yet</MessageBarTitle>
           A site owner needs to open this page once and run the setup.
+          {status.lists.filter((l) => !l.exists || l.missingColumns.length > 0).map((l) => (
+            <div key={l.key}>
+              {l.title}: {!l.exists ? 'missing, or your account can\'t open it' : `missing ${l.missingColumns.length} ${l.missingColumns.length === 1 ? 'column' : 'columns'} (${l.missingColumns.join(', ')})`}
+            </div>
+          ))}
+        </MessageBarBody>
+      </MessageBar>
+    );
+  } else if (formOnly && rights) {
+    content = rights.canSubmitHires ? (
+      <NewHireView service={service} lockedProcess={launch?.process} formOnly rights={rights} onViewHires={() => undefined} onChanged={() => undefined} />
+    ) : (
+      <MessageBar intent="info">
+        <MessageBarBody>
+          <MessageBarTitle>You can't submit requests yet</MessageBarTitle>
+          Ask a site owner to add you to the Onboarding Submitters group.
         </MessageBarBody>
       </MessageBar>
     );
@@ -188,7 +213,7 @@ const Shell: React.FC<IAppProps> = ({ service, defaultTab }) => {
       <MessageBar intent="info">
         <MessageBarBody>
           <MessageBarTitle>You don't have access to onboarding yet</MessageBarTitle>
-          Ask a site owner to add you to the Onboarding Submitters or Onboarding Task Owners group.
+          Ask a site owner to add you to the Onboarding Submitters or Onboarding Task Assignees group.
         </MessageBarBody>
       </MessageBar>
     );
@@ -198,7 +223,7 @@ const Shell: React.FC<IAppProps> = ({ service, defaultTab }) => {
         {active === 'tasks' && (
           <MyTasksView service={service} me={me} rights={rights} tasks={myTasks} onChanged={setMyTasks} onReload={refreshTasks} />
         )}
-        {active === 'newHire' && <NewHireView service={service} onViewHires={() => setTab('hires')} onChanged={() => void refreshTasks()} />}
+        {active === 'newHire' && <NewHireView service={service} rights={rights} onViewHires={() => setTab('hires')} onChanged={() => void refreshTasks()} />}
         {active === 'hires' && <HiresView service={service} rights={rights} />}
         {active === 'admin' && <AdminView service={service} status={status!} onSetupChanged={() => void load()} />}
       </div>
@@ -213,6 +238,11 @@ const Shell: React.FC<IAppProps> = ({ service, defaultTab }) => {
           <Text as="h2" size={500} weight="semibold" block>Smart Onboarding</Text>
           <Text size={200} className={styles.subtitle} block>Submit new hires and departures, and keep every task on track.</Text>
         </div>
+        {actualRights?.isAdmin && !formOnly && status?.ready && (
+          <Select aria-label="View as" value={viewAs} onChange={(_e, d) => { setViewAs(d.value as ViewAs); setTab(null); }} style={{ minWidth: 150 }}>
+            {(Object.keys(VIEW_AS_LABELS) as ViewAs[]).map((k) => <option key={k} value={k}>{k === 'actual' ? 'View as: ' + VIEW_AS_LABELS[k] : VIEW_AS_LABELS[k]}</option>)}
+          </Select>
+        )}
         {tabs.length > 0 && (
           <TabList selectedValue={active ?? undefined} onTabSelect={(_e, d) => setTab(d.value as AppTab)}>
             {tabs.map((t) => (
@@ -226,6 +256,15 @@ const Shell: React.FC<IAppProps> = ({ service, defaultTab }) => {
           </TabList>
         )}
       </div>
+      {viewAs !== 'actual' && actualRights?.isAdmin && !formOnly && (
+        <MessageBar intent="warning">
+          <MessageBarBody>
+            <MessageBarTitle>Previewing as {VIEW_AS_LABELS[viewAs].toLowerCase()}</MessageBarTitle>
+            Only the screens change.  You are still a site owner, so what you do here, and the data you see, use your real access.
+          </MessageBarBody>
+          <Button onClick={() => setViewAs('actual')}>Stop previewing</Button>
+        </MessageBar>
+      )}
       {content}
     </div>
   );

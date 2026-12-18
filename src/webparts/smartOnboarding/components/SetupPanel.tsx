@@ -70,6 +70,21 @@ export const SetupPanel: React.FC<ISetupPanelProps> = ({ service, status, onDone
           two permission groups ("{GROUP_SUBMITTERS}" and "{GROUP_TASK_OWNERS}").  It only needs to run once, and is safe to run again.
         </Text>
       )}
+      {!firstRun && (status.ready ? (
+        <MessageBar intent="success">
+          <MessageBarBody>
+            <MessageBarTitle>Everything looks good</MessageBarTitle>
+            All four lists and their columns are in place.  No update is needed, so you don't need to run setup again.
+          </MessageBarBody>
+        </MessageBar>
+      ) : (
+        <MessageBar intent="warning">
+          <MessageBarBody>
+            <MessageBarTitle>An update is needed</MessageBarTitle>
+            Some lists or columns are missing.  Choose <b>Finish setup</b> below to add them.
+          </MessageBarBody>
+        </MessageBar>
+      ))}
       <ul className={styles.list}>
         {status.lists.map((l) => (
           <li key={l.key} className={styles.item}>
@@ -98,7 +113,7 @@ export const SetupPanel: React.FC<ISetupPanelProps> = ({ service, status, onDone
         <Button appearance="primary" disabled={running} icon={running ? <Spinner size="tiny" /> : undefined} onClick={() => void run()}>
           {status.ready ? 'Repair setup' : firstRun ? 'Set up now' : 'Finish setup'}
         </Button>
-        {!firstRun && status.ready && <Text size={200} className={styles.muted}>Re-creates anything that is missing.  Existing data and permissions are left alone.</Text>}
+        {!firstRun && status.ready && <Text size={200} className={styles.muted}>Only needed if something above is missing.  It re-creates anything that is missing and leaves existing data and permissions alone.</Text>}
       </div>
     </div>
   );

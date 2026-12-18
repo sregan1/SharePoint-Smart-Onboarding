@@ -1,3 +1,4 @@
+import { ILaunch } from '../src/webparts/smartOnboarding/utils/launch';
 import './uiEnv';
 import * as React from 'react';
 import * as ReactDOM from 'react-dom';
@@ -13,11 +14,11 @@ export interface IMounted {
 
 const mounted: IMounted[] = [];
 
-export async function mount(service: OnboardingService, defaultTab: 'auto' | 'tasks' | 'newHire' | 'hires' | 'admin' = 'auto'): Promise<IMounted> {
+export async function mount(service: OnboardingService, defaultTab: 'auto' | 'tasks' | 'newHire' | 'hires' | 'admin' = 'auto', launch?: ILaunch): Promise<IMounted> {
   const container = document.createElement('div');
   document.body.appendChild(container);
   await act(async () => {
-    ReactDOM.render(React.createElement(App, { service, defaultTab, brand: DEFAULT_BRAND, isInverted: false }), container);
+    ReactDOM.render(React.createElement(App, { service, defaultTab, brand: DEFAULT_BRAND, isInverted: false, launch }), container);
   });
   const m: IMounted = {
     container,

@@ -43,6 +43,8 @@ interface IFakeList {
   nextId: number;
   unique: boolean;
   assignments: { principal: number; role: number }[];
+  /** Columns shown in the default view.  New lists start with only the title, like a real one. */
+  viewFields: string[];
 }
 
 export interface IFakeOptions {
@@ -90,12 +92,21 @@ export class FakeSharePoint {
   public requests: IRecordedRequest[] = [];
   public unknownRoutes: string[] = [];
   public failEmailFor: string[] = [];
+  /** Imitates Graph refusing mail for the whole sender: no token (consent missing) or a 403. */
+  public graphBlock: '' | 'token' | 'forbidden' = '';
+  /** The Graph sendMail paths used, so tests can tell "as me" from "as a shared mailbox". */
+  public graphPaths: string[] = [];
   /** Return true to make a request fail with a 500. */
   public failWhen: ((r: IRecordedRequest) => boolean) | null = null;
 
   public currentUserId = 1;
   /** Principals (group ids) the signed-in user belongs to. */
   public currentUserGroups: number[] = [];
+  public webAssignments: { principal: number; role: number }[] = [];
+  /** A subsite that inherits its parent's permissions: it cannot be given its own role assignments. */
+  public webInherits = false;
+  /** Groups that give the signed-in user rights without appearing in their own group list, as a Microsoft 365 group does. */
+  public indirectGroups: number[] = [];
   public readonly ownersGroupId = 3;
 
   private nextUserId = 100;
@@ -166,6 +177,27 @@ export class FakeSharePoint {
     return {
       spHttpClient: { fetch: (url: string, _cfg: unknown, opts: any) => this.fetch(url, opts) },
       pageContext: { web: { absoluteUrl: this.webUrl } },
+      msGraphClientFactory: {
+        getClient: async () => {
+          if (this.graphBlock === 'token') throw new Error('AADSTS65001: consent has not been granted');
+          return {
+          api: (path: string) => ({
+            post: async (body: any) => {
+              if (path !== '/me/sendMail' && !/^\/users\/[^/]+\/sendMail$/.test(path)) throw new Error('Unexpected Graph call ' + path);
+              this.graphPaths.push(path);
+              if (this.graphBlock === 'forbidden') throw Object.assign(new Error('Access is denied. Check credentials and try again.'), { statusCode: 403, code: 'ErrorAccessDenied' });
+              const m = body.message;
+              const r = this.sendEmail({
+                To: { results: m.toRecipients.map((x: any) => x.emailAddress.address) },
+                Subject: m.subject,
+                Body: m.body.content,
+              });
+              if (r.status >= 400) throw new Error('Mail could not be delivered.');
+            },
+          }),
+          };
+        },
+      },
     };
   }
 
@@ -205,6 +237,11 @@ export class FakeSharePoint {
       const u = this.users.filter((x) => x.id === this.currentUserId)[0];
       return this.ok({ Id: u.id, Title: u.title, Email: u.email });
     }
+    if (path === '/_api/web/currentuser/groups') return this.ok({ value: this.currentUserGroups.filter((id) => this.indirectGroups.indexOf(id) < 0).map((id) => ({ Id: id })) });
+    if ((m = /^\/_api\/web\/roleassignments\/addroleassignment\(principalid=(\d+),roledefid=(\d+)\)$/.exec(path)) && method === 'POST') {
+      this.webAssignments.push({ principal: Number(m[1]), role: Number(m[2]) });
+      return this.ok({});
+    }
     if (path === '/_api/web/associatedownergroup') return this.ok({ Id: this.ownersGroupId });
     if (path === '/_api/web/ensureuser' && method === 'POST') return this.ensureUser(req.body.logonName);
     if (path === '/_api/SP.UI.ApplicationPages.ClientPeoplePickerWebServiceInterface.clientPeoplePickerSearchUser') return this.searchPeople(req.body.queryParams.QueryString);
@@ -220,6 +257,7 @@ export class FakeSharePoint {
     }
     if ((m = /^\/_api\/web\/sitegroups\/getbyname\('(.+)'\)$/.exec(path))) {
       const g = this.groups.filter((x) => x.title === unescapeOData(m![1]))[0];
+      if (g && method === 'MERGE') { g.title = req.body.Title as string; return this.ok({}); }
       return g ? this.ok({ Id: g.id }) : this.error(404, 'Group cannot be found.');
     }
     if (path === '/_api/web/lists' && method === 'POST') return this.createList(req.body);
@@ -252,6 +290,7 @@ export class FakeSharePoint {
   // ----------------------------------------------------------------------------- web-level
 
   private webInfo(query: Record<string, string>): unknown {
+    if (query['$select'] === 'HasUniqueRoleAssignments') return { HasUniqueRoleAssignments: !this.webInherits };
     if (query['$select'] !== 'EffectiveBasePermissions') return {};
     // Owners hold every right (ManageWeb is bit 30); everyone else can only read.
     const low = this.isOwner ? LOW_ALL : 1;
@@ -296,6 +335,7 @@ export class FakeSharePoint {
       nextId: 1,
       unique: false,
       assignments: [],
+      viewFields: ['LinkTitle'],
     };
     this.lists[list.title] = list;
     return this.ok({ Id: list.id, Title: list.title }, 201);
@@ -307,13 +347,23 @@ export class FakeSharePoint {
     if (sub === '') {
       const select = query['$select'] || '';
       if (select === 'Id') return this.ok({ Id: list.id });
+      if (select === 'DefaultViewUrl') return this.ok({ DefaultViewUrl: `/sites/test/Lists/${list.title}/AllItems.aspx` });
       if (select === 'HasUniqueRoleAssignments') return this.ok({ HasUniqueRoleAssignments: list.unique });
       if (select === 'EffectiveBasePermissions') return this.ok({ EffectiveBasePermissions: { High: '0', Low: String(this.listPermissions(list)) } });
       return this.error(400, 'Unsupported list select: ' + select);
     }
 
     if (sub === '/fields' && method === 'GET') {
-      return this.ok({ value: list.fields.map((f) => ({ InternalName: f.name })) });
+      // SharePoint refuses to describe a list the person cannot open.
+      if ((this.listPermissions(list) & 1) === 0) return this.error(403, 'Access denied.');
+      return this.ok({ value: list.fields.map((f) => ({ InternalName: f.name, Hidden: false, FromBaseType: ['Id', 'Title', 'Created', 'Author'].indexOf(f.name) >= 0 })) });
+    }
+    if (sub === '/DefaultView/ViewFields' && method === 'GET') return this.ok({ Items: list.viewFields });
+    if ((m = /^\/DefaultView\/ViewFields\/addviewfield\('(.+)'\)$/.exec(sub)) && method === 'POST') {
+      const name = unescapeOData(m[1]);
+      if (list.fields.every((f) => f.name !== name)) return this.error(404, 'Field not found.');
+      if (list.viewFields.indexOf(name) < 0) list.viewFields.push(name);
+      return new FakeResponse(200, undefined);
     }
     if (sub === '/fields/createfieldasxml' && method === 'POST') return this.createField(list, req.body.parameters.SchemaXml);
     if ((m = /^\/fields\/getbyinternalnameortitle\('(.+)'\)$/.exec(sub)) && method === 'MERGE') {

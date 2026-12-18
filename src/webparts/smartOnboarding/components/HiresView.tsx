@@ -181,6 +181,7 @@ export const HiresView: React.FC<IHiresViewProps> = ({ service, rights }) => {
       const parts = [`${result.created.length} ${result.created.length === 1 ? 'task' : 'tasks'} created`];
       if (result.alreadyExisting > 0) parts.push(`${result.alreadyExisting} already existed`);
       if (result.skipped.length > 0) parts.push(`${result.skipped.length} skipped for lack of an assignee (${result.skipped.join(', ')})`);
+      if (result.emailBlocked) parts.push(`emails could not be sent (${result.emailBlocked})`);
       if (result.emailWarnings.length > 0) parts.push(result.emailWarnings.join('  '));
       setNotice(parts.join(', ') + '.');
       await load();

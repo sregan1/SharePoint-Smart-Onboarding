@@ -209,6 +209,152 @@ describe('notification email', () => {
     assert.equal(result.emailsSent, 2);
     assert.equal(result.emailWarnings.length, 1);
     assert.match(result.emailWarnings[0], /Ian IT/);
+    assert.equal(result.emailBlocked, '');
+  });
+
+  for (const mode of ['token', 'forbidden'] as const) {
+    it(`creates the tasks and reports one calm note when Graph is blocked (${mode})`, async () => {
+      const { sp, svc } = await withTemplates();
+      sp.graphBlock = mode;
+      const emailsBefore = sp.emails.length;
+      const fields = await activeFields(svc);
+      const { result } = await svc.submitHire(fields, hireValues(sp), await svc.getTemplates(false));
+      assert.equal(result.created.length, 4);
+      assert.equal(result.emailsSent, 0);
+      assert.equal(sp.emails.length, emailsBefore);
+      assert.equal(result.emailWarnings.length, 0, 'one note, not one warning per person');
+      assert.match(result.emailBlocked, mode === 'token' ? /Microsoft Graph token/ : /HTTP 403 \/ ErrorAccessDenied/);
+    });
+  }
+
+  it('sends one FYI copy per "Also notify" address, listing the tasks that name it', async () => {
+    const { sp, svc } = await setUpSite();
+    await svc.saveTemplate(template({ title: 'Set up laptop', assignedTo: person(sp, 'Ian IT'), alsoNotify: 'it-helpdesk@contoso.com; IT-Helpdesk@contoso.com' }));
+    await svc.saveTemplate(template({ title: 'Create accounts', assignedTo: person(sp, 'Ian IT'), alsoNotify: 'it-helpdesk@contoso.com, team@contoso.com' }));
+    await svc.saveTemplate(template({ title: 'Welcome call', assignedTo: person(sp, 'Ian IT') }));
+    const emailsBefore = sp.emails.length;
+    const fields = await activeFields(svc);
+    const { result } = await svc.submitHire(fields, hireValues(sp), await svc.getTemplates(false));
+    assert.equal(result.created.length, 3);
+    const sent = sp.emails.slice(emailsBefore);
+    const helpdesk = sent.filter((m) => m.to[0] === 'it-helpdesk@contoso.com');
+    const team = sent.filter((m) => m.to[0] === 'team@contoso.com');
+    assert.equal(helpdesk.length, 1, 'one email per address even if several tasks and different capitalization');
+    assert.match(helpdesk[0].body, /Set up laptop/);
+    assert.match(helpdesk[0].body, /Create accounts/);
+    assert.ok(helpdesk[0].body.indexOf('Welcome call') < 0);
+    assert.equal(team.length, 1);
+    assert.ok(team[0].body.indexOf('Set up laptop') < 0);
+    assert.equal(sent.filter((m) => m.to[0] === 'ian@contoso.com').length, 1, 'the assignee still gets one email');
+    assert.equal(result.emailsSent, 3);
+  });
+
+  it('announces every request to the announcement list, with work details only by default', async () => {
+    const { sp, svc } = await setUpSite();
+    await svc.saveAnnouncement('Onboarding', 'team@contoso.com; welcome@contoso.com', false);
+    assert.equal((await svc.getAnnouncement('Onboarding')).to, 'team@contoso.com; welcome@contoso.com');
+    assert.equal((await svc.getAnnouncement('Offboarding')).to, '', 'each process has its own list');
+    assert.ok((await svc.getFormFields(true, 'all')).every((f) => f.fieldName.indexOf('__') !== 0), 'the setting is not a form question');
+    const emailsBefore = sp.emails.length;
+    const fields = await activeFields(svc);
+    // No default tasks at all: the announcement still goes out.
+    const { result } = await svc.submitHire(fields, hireValues(sp), []);
+    assert.equal(result.created.length, 0);
+    const sent = sp.emails.slice(emailsBefore);
+    assert.equal(sent.length, 1, 'one email addressed to everyone on the list');
+    assert.deepEqual(sent[0].to, ['team@contoso.com', 'welcome@contoso.com']);
+    assert.match(sent[0].body, /Ada Lovelace is joining/);
+    assert.match(sent[0].body, /Analyst/);
+    assert.match(sent[0].body, /Maya Manager/);
+    assert.ok(sent[0].body.indexOf('ada@example.com') < 0, 'personal details stay out unless asked for');
+    assert.ok(sent[0].body.indexOf('standing desk') < 0);
+    assert.equal(result.emailsSent, 2);
+  });
+
+  it('includes every answer when the announcement is set to full details', async () => {
+    const { sp, svc } = await setUpSite();
+    await svc.saveAnnouncement('Onboarding', 'team@contoso.com', true);
+    const emailsBefore = sp.emails.length;
+    await svc.submitHire(await activeFields(svc), hireValues(sp), []);
+    const body = sp.emails[emailsBefore].body;
+    assert.match(body, /ada@example\.com/);
+    assert.match(body, /standing desk/);
+  });
+
+  it('sends no announcement when the list is empty, and clears it again', async () => {
+    const { sp, svc } = await setUpSite();
+    await svc.saveAnnouncement('Onboarding', 'team@contoso.com', false);
+    await svc.saveAnnouncement('Onboarding', '  ', false);
+    const emailsBefore = sp.emails.length;
+    await svc.submitHire(await activeFields(svc), hireValues(sp), []);
+    assert.equal(sp.emails.length, emailsBefore);
+  });
+
+  it('does not announce twice when missing tasks are created later', async () => {
+    const { sp, svc } = await setUpSite();
+    await svc.saveAnnouncement('Onboarding', 'team@contoso.com', false);
+    const fields = await activeFields(svc);
+    const { hire } = await svc.submitHire(fields, hireValues(sp), []);
+    const emailsBefore = sp.emails.length;
+    await svc.generateTasks(hire, fields, await svc.getTemplates(false));
+    assert.equal(sp.emails.filter((m, i) => i >= emailsBefore && m.to[0] === 'team@contoso.com').length, 0);
+  });
+
+  it('reports a blocked announcement as the calm note', async () => {
+    const { sp, svc } = await setUpSite();
+    await svc.saveAnnouncement('Onboarding', 'team@contoso.com', false);
+    sp.graphBlock = 'forbidden';
+    const { result } = await svc.submitHire(await activeFields(svc), hireValues(sp), []);
+    assert.match(result.emailBlocked, /ErrorAccessDenied/);
+  });
+
+  it('sends as the signed-in person by default and from the shared mailbox when one is set', async () => {
+    const { sp, svc } = await withTemplates();
+    const fields = await activeFields(svc);
+    await svc.submitHire(fields, hireValues(sp), await svc.getTemplates(false));
+    assert.ok(sp.graphPaths.length > 0 && sp.graphPaths.every((p) => p === '/me/sendMail'));
+    sp.graphPaths.length = 0;
+    await svc.saveSenderMailbox(' onboarding@contoso.com ');
+    assert.equal(await svc.getSenderMailbox(), 'onboarding@contoso.com');
+    await svc.submitHire(fields, hireValues(sp, { Title: 'Second Hire' }), await svc.getTemplates(false));
+    assert.ok(sp.graphPaths.length > 0);
+    assert.ok(sp.graphPaths.every((p) => p === '/users/onboarding%40contoso.com/sendMail'));
+    assert.ok((await svc.getFormFields(true, 'all')).every((f) => f.fieldName.indexOf('__') !== 0), 'the setting is not a form question');
+    // Clearing it goes back to sending as the signed-in person.
+    await svc.saveSenderMailbox('');
+    sp.graphPaths.length = 0;
+    await svc.submitHire(fields, hireValues(sp, { Title: 'Third Hire' }), await svc.getTemplates(false));
+    assert.ok(sp.graphPaths.every((p) => p === '/me/sendMail'));
+  });
+
+  it('sends a test email to the signed-in person, and explains a failure', async () => {
+    const { sp, svc } = await setUpSite();
+    const before = sp.emails.length;
+    const r = await svc.sendTestEmail();
+    assert.ok(r.to);
+    assert.equal(sp.emails.length, before + 1);
+    assert.deepEqual(sp.emails[before].to, [r.to]);
+    assert.match(sp.emails[before].subject, /test email/i);
+    sp.graphBlock = 'forbidden';
+    await assert.rejects(() => svc.sendTestEmail(), /Mail\.Send/);
+    await svc.saveSenderMailbox('onboarding@contoso.com');
+    await assert.rejects(() => svc.sendTestEmail(), /shared mailbox onboarding@contoso\.com/);
+  });
+
+  it('saves and reads back the Also notify addresses tidied up', async () => {
+    const { sp, svc } = await setUpSite();
+    await svc.saveTemplate(template({ title: 'X', assignedTo: person(sp, 'Ian IT'), alsoNotify: ' a@x.com ;b@x.com,  a@x.com ' }));
+    assert.equal((await svc.getTemplates(true))[0].alsoNotify, 'a@x.com; b@x.com');
+  });
+
+  it('stops sending overdue reminders at the first blocked email and says so', async () => {
+    const { sp, svc } = await withTemplates();
+    const fields = await activeFields(svc);
+    await svc.submitHire(fields, hireValues(sp, { StartDate: '2020-01-01' }), await svc.getTemplates(false));
+    sp.graphBlock = 'forbidden';
+    const r = await svc.sendOverdueReminders();
+    assert.equal(r.sent, 0);
+    assert.match(r.blocked, /Mail\.Send/);
   });
 });
 

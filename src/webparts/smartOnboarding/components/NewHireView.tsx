@@ -14,7 +14,7 @@ import {
   tokens,
 } from '@fluentui/react-components';
 import { CheckmarkCircle24Filled, Send24Regular } from '@fluentui/react-icons';
-import { FieldValue, IFormField, IGenerateResult, IHire, ITaskTemplate, PROCESS_INFO, ProcessType } from '../models/types';
+import { FieldValue, IFormField, IGenerateResult, IHire, ITaskTemplate, IUserRights, PROCESS_INFO, ProcessType } from '../models/types';
 import { OnboardingService } from '../services/OnboardingService';
 import { dateFieldFor, planTasks } from '../utils/taskRules';
 import { formatDate } from '../utils/dateUtils';
@@ -57,11 +57,17 @@ export interface INewHireViewProps {
   service: OnboardingService;
   onViewHires: () => void;
   onChanged: () => void;
+  /** Lock the form to one kind of request and hide the switcher. */
+  lockedProcess?: ProcessType;
+  /** The form-only page: no link to the People tab. */
+  formOnly?: boolean;
+  /** Rights to act on (an admin previewing a role); read from SharePoint when not given. */
+  rights?: IUserRights;
 }
 
-export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires, onChanged }) => {
+export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires, onChanged, lockedProcess, formOnly, rights: rightsProp }) => {
   const styles = useStyles();
-  const [process, setProcess] = React.useState<ProcessType>('Onboarding');
+  const [process, setProcess] = React.useState<ProcessType>(lockedProcess || 'Onboarding');
   const info = PROCESS_INFO[process];
   const [fields, setFields] = React.useState<IFormField[] | null>(null);
   const [templates, setTemplates] = React.useState<ITaskTemplate[]>([]);
@@ -73,8 +79,10 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
   const [progress, setProgress] = React.useState('');
   const [submitError, setSubmitError] = React.useState('');
   const [done, setDone] = React.useState<{ hire: IHire; result: IGenerateResult } | null>(null);
-  const [canSeeHires, setCanSeeHires] = React.useState(false);
-  const [isAdmin, setIsAdmin] = React.useState(false);
+  const [fetchedAdmin, setIsAdmin] = React.useState(false);
+  const isAdmin = rightsProp ? rightsProp.isAdmin : fetchedAdmin;
+  // The People tab is for site owners only, so only they get the link to it.
+  const canSeeHires = !formOnly && isAdmin;
   const [savedAnyway, setSavedAnyway] = React.useState(false);
 
   React.useEffect(() => {
@@ -100,7 +108,6 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
         setFields(f);
         setTemplates(t);
         setTemplatesReadable(readable);
-        setCanSeeHires(rights.canViewHires);
         setIsAdmin(rights.isAdmin);
       } catch (e) {
         if (!cancelled) setLoadError((e as Error).message);
@@ -169,13 +176,25 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
         <Text>
           {result.created.length === 0
             ? 'No tasks were created.'
-            : `${result.created.length} ${result.created.length === 1 ? 'task was' : 'tasks were'} created${typeof start === 'string' && start ? (hire.process === 'Offboarding' ? ` for the ${formatDate(start)} last day` : ` for the ${formatDate(start)} start`) : ''}, and ${result.emailsSent} ${result.emailsSent === 1 ? 'person was' : 'people were'} emailed.`}
+            : `${result.created.length} ${result.created.length === 1 ? 'task was' : 'tasks were'} created${typeof start === 'string' && start ? (hire.process === 'Offboarding' ? ` for the ${formatDate(start)} last day` : ` for the ${formatDate(start)} start`) : ''}${result.emailBlocked ? '.' : `, and ${result.emailsSent} ${result.emailsSent === 1 ? 'person was' : 'people were'} emailed.`}`}
         </Text>
         {result.skipped.length > 0 && (
           <MessageBar intent="warning">
             <MessageBarBody>
               <MessageBarTitle>Some tasks have no one to assign them to</MessageBarTitle>
-              {result.skipped.join(', ')}.  Add an assignee to the template, then open it in the People tab and choose "Create missing tasks".
+              {result.skipped.join(', ')}.  {isAdmin ? 'Add an assignee to the default task, then open it in the People tab and choose "Create missing tasks".' : 'Ask a site owner to fix this.'}
+            </MessageBarBody>
+          </MessageBar>
+        )}
+        {result.emailBlocked && (
+          <MessageBar intent="info">
+            <MessageBarBody>
+              <MessageBarTitle>Email notifications were not sent</MessageBarTitle>
+              The tasks were created and will show in each person's task list.  Emails could not go out from this account.
+              <details style={{ marginTop: tokens.spacingVerticalXS }}>
+                <summary style={{ cursor: 'pointer' }}>Show details</summary>
+                {result.emailBlocked}
+              </details>
             </MessageBarBody>
           </MessageBar>
         )}
@@ -198,16 +217,18 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
   return (
     <div className={styles.layout}>
       <div className={styles.formCard}>
-        <TabList size="small" selectedValue={process} onTabSelect={(_e, d) => setProcess(d.value as ProcessType)} style={{ marginBottom: tokens.spacingVerticalM }}>
-          <Tab value="Onboarding">New hire</Tab>
-          <Tab value="Offboarding">Departure</Tab>
-        </TabList>
+        {!lockedProcess && (
+          <TabList size="small" selectedValue={process} onTabSelect={(_e, d) => setProcess(d.value as ProcessType)} style={{ marginBottom: tokens.spacingVerticalM }}>
+            <Tab value="Onboarding">New hire</Tab>
+            <Tab value="Offboarding">Departure</Tab>
+          </TabList>
+        )}
         <Text as="h3" size={500} weight="semibold" block style={{ marginBottom: tokens.spacingVerticalM }}>{process === 'Offboarding' ? 'Departure details' : 'New hire details'}</Text>
         {submitError && (
           <MessageBar intent="error" style={{ marginBottom: tokens.spacingVerticalM }}>
             <MessageBarBody>
               <MessageBarTitle>The {info.person} could not be fully submitted</MessageBarTitle>
-              {submitError}  {savedAnyway ? 'Do not submit it again.  Open it in the People tab and choose "Create missing tasks".' : 'Nothing was saved, so you can try again.'}
+              {submitError}  {savedAnyway ? `Do not submit it again.  ${isAdmin ? 'Open it in the People tab' : 'Ask a site owner to open it in the People tab'} and choose "Create missing tasks".` : 'Nothing was saved, so you can try again.'}
             </MessageBarBody>
           </MessageBar>
         )}
@@ -239,7 +260,7 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
           {!templatesReadable ? (
             <Text className={styles.muted}>The task list can't be previewed with your access, but tasks are still created when you submit.</Text>
           ) : plan.length === 0 ? (
-            <Text className={styles.muted}>No {info.word} task templates apply yet.  An admin can add them on the Admin tab.</Text>
+            <Text className={styles.muted}>No {info.word} default tasks apply yet.  An admin can add them on the Admin tab.</Text>
           ) : (
             <>
               <Text className={styles.muted}>{plan.length} {plan.length === 1 ? 'task' : 'tasks'} for {peopleCount} {peopleCount === 1 ? 'person' : 'people'}.  This list updates as you fill in the form.</Text>
@@ -248,7 +269,7 @@ export const NewHireView: React.FC<INewHireViewProps> = ({ service, onViewHires,
                   <li key={i} className={styles.planItem}>
                     <Text>{p.template.title}</Text>
                     <Text size={200} className={p.assignee ? styles.muted : styles.warn}>
-                      {p.assignee ? p.assignee.title : p.template.assignToManager ? 'Waiting for a manager' : 'No assignee'}
+                      {p.assignee ? p.assignee.title : p.template.assignToManager ? 'Unassigned (no manager entered)' : 'Unassigned'}
                       {p.dueDate ? ` · due ${formatDate(p.dueDate)}` : ''}
                     </Text>
                   </li>

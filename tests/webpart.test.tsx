@@ -67,7 +67,7 @@ describe('web part lifecycle', () => {
     document.body.appendChild(part.domElement);
     await act(async () => { part.render(); });
     await waitFor(() => findTab('Admin'), 'the Admin tab');
-    await waitFor(() => /Add task template/.test(part.domElement.textContent || ''), 'the Admin tab content');
+    await waitFor(() => /Add default task/.test(part.domElement.textContent || ''), 'the Admin tab content');
     part.onDispose();
   });
 

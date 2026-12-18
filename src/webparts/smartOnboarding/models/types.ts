@@ -102,6 +102,8 @@ export interface ITaskTemplate {
   /** Count the offset in weekdays instead of calendar days. */
   businessDays?: boolean;
   instructions: string;
+  /** Extra email addresses (a team mailbox or group) that get a copy of this task's email.  They do not own the task. */
+  alsoNotify?: string;
   /** Internal name of a form field the rule looks at, or '' for "always create". */
   conditionField: string;
   /** Values that make the rule match; any one is enough. */
@@ -164,4 +166,6 @@ export interface IGenerateResult {
   skipped: string[];
   emailsSent: number;
   emailWarnings: string[];
+  /** Why no email could be sent at all (permission, mailbox or sign-in).  Empty when email worked. */
+  emailBlocked: string;
 }

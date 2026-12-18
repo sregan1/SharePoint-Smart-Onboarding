@@ -126,7 +126,7 @@ describe('permissions', () => {
     const own = taskOwnersGroup(sp);
     const layout = (title: string): string => sp.list(title).assignments.map((a) => `${a.principal}:${a.role}`).sort().join(',');
     const expect = (pairs: [number, number][]): string => pairs.map(([p, r]) => `${p}:${r}`).sort().join(',');
-    assert.equal(layout(LIST_TITLES.hires), expect([[owners, ROLE_FULL], [sub, ROLE_CONTRIBUTOR]]));
+    assert.equal(layout(LIST_TITLES.hires), expect([[owners, ROLE_FULL], [sub, ROLE_CONTRIBUTOR], [own, ROLE_READER]]));
     assert.equal(layout(LIST_TITLES.tasks), expect([[owners, ROLE_FULL], [sub, ROLE_CONTRIBUTOR], [own, ROLE_CONTRIBUTOR]]));
     assert.equal(layout(LIST_TITLES.templates), expect([[owners, ROLE_FULL], [sub, ROLE_READER]]));
     assert.equal(layout(LIST_TITLES.fields), expect([[owners, ROLE_FULL], [sub, ROLE_READER], [own, ROLE_READER]]));
@@ -141,7 +141,7 @@ describe('permissions', () => {
     assert.ok(hires.assignments.some((a) => a.principal === 999));
     await svc.applyPermissions(true, () => undefined);
     assert.ok(!hires.assignments.some((a) => a.principal === 999));
-    assert.equal(hires.assignments.length, 2);
+    assert.equal(hires.assignments.length, 3);
   });
 
   it('gives each role the right effective rights', async () => {
@@ -154,10 +154,10 @@ describe('permissions', () => {
     assert.deepEqual(owner, { isAdmin: true, canSubmitHires: true, canViewHires: true, canDeleteHires: true, canWorkTasks: true, canViewTemplates: true });
 
     const submitter = await asUser(site, sp.user('Hana Hr').id, [sub]).getRights();
-    assert.deepEqual(submitter, { isAdmin: false, canSubmitHires: true, canViewHires: true, canDeleteHires: true, canWorkTasks: true, canViewTemplates: true });
+    assert.deepEqual(submitter, { isAdmin: false, canSubmitHires: true, canViewHires: true, canDeleteHires: true, canWorkTasks: false, canViewTemplates: true });
 
     const owner2 = await asUser(site, sp.user('Ian IT').id, [own]).getRights();
-    assert.deepEqual(owner2, { isAdmin: false, canSubmitHires: false, canViewHires: false, canDeleteHires: false, canWorkTasks: true, canViewTemplates: false });
+    assert.deepEqual(owner2, { isAdmin: false, canSubmitHires: false, canViewHires: true, canDeleteHires: false, canWorkTasks: true, canViewTemplates: false });
 
     const nobody = await asUser(site, sp.user('Maya Manager').id, []).getRights();
     assert.deepEqual(nobody, { isAdmin: false, canSubmitHires: false, canViewHires: false, canDeleteHires: false, canWorkTasks: false, canViewTemplates: false });
@@ -180,5 +180,23 @@ describe('permissions', () => {
     assert.equal(ids.taskOwners, taskOwnersGroup(sp));
     assert.equal(ids.owners, sp.ownersGroupId);
     assert.match(svc.groupMembersUrl(ids.submitters), /MembershipGroupId=\d+/);
+  });
+});
+
+describe('list views', () => {
+  it('shows every column in each list\'s default view, and fills in ones a repair finds missing', async () => {
+    const { sp, svc } = await setUpSite();
+    for (const key of ['hires', 'tasks', 'templates', 'fields'] as const) {
+      const list = sp.list(LIST_TITLES[key]);
+      const custom = list.fields.map((f: any) => f.name).filter((n: string) => ['Id', 'Title', 'Created', 'Author'].indexOf(n) < 0);
+      assert.ok(custom.length > 0);
+      assert.ok(custom.every((n: string) => list.viewFields.indexOf(n) >= 0), `${LIST_TITLES[key]} shows all its columns`);
+    }
+    // A view that lost a column gets it back on the next Set up, and nothing is duplicated.
+    const tasks = sp.list(LIST_TITLES.tasks);
+    tasks.viewFields = tasks.viewFields.filter((n: string) => n !== 'DueDate');
+    await svc.runSetup(() => undefined);
+    assert.ok(tasks.viewFields.indexOf('DueDate') >= 0);
+    assert.equal(tasks.viewFields.filter((n: string) => n === 'DueDate').length, 1);
   });
 });

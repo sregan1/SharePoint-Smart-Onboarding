@@ -7,6 +7,10 @@
     "includeClientSideAssets": true,
     "skipFeatureDeployment": false,
     "isDomainIsolated": false,
+    "webApiPermissionRequests": [
+      { "resource": "Microsoft Graph", "scope": "Mail.Send" },
+      { "resource": "Microsoft Graph", "scope": "Mail.Send.Shared" }
+    ],
     "developer": {
       "name": "Vivity, Inc.",
       "privacyUrl": "https://sharepointsmartsolutions.com/privacy",
@@ -19,7 +23,7 @@
         "default": "SharePoint Smart Onboarding — onboarding and offboarding forms and task tracking, all in one site"
       },
       "longDescription": {
-        "default": "SharePoint Smart Onboarding gives HR and managers one place to submit new hires and departures and gives everyone else a simple list of the onboarding and offboarding tasks assigned to them. Submitting a request creates the tasks from an editable list of task templates and emails each assignee. Everything is stored in SharePoint lists on the site, with no Power Automate flow, no service accounts and no external services. The new hire and departure forms are customizable, and a one-click setup creates the lists and permission groups."
+        "default": "SharePoint Smart Onboarding gives HR and managers one place to submit new hires and departures and gives everyone else a simple list of the onboarding and offboarding tasks assigned to them. Submitting a request creates the tasks from an editable list of default tasks and emails each assignee. Everything is stored in SharePoint lists on the site, with no Power Automate flow, no service accounts and no external services. The new hire and departure forms are customizable, and a one-click setup creates the lists and permission groups."
       },
       "screenshotPaths": [],
       "videoUrl": "",

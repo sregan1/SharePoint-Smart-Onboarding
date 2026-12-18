@@ -25,6 +25,7 @@ import {
 import { Add20Regular, ArrowDown20Regular, ArrowUp20Regular, Delete20Regular, Edit20Regular } from '@fluentui/react-icons';
 import { IFormField, ITaskTemplate, PROCESS_INFO, ProcessType } from '../models/types';
 import { OnboardingService } from '../services/OnboardingService';
+import { invalidEmails, parseEmails } from '../utils/email';
 import { PeoplePicker } from './shared/PeoplePicker';
 
 const useStyles = makeStyles({
@@ -69,6 +70,7 @@ const EMPTY: ITaskTemplate = {
   dueOffsetDays: 0,
   businessDays: false,
   instructions: '',
+  alsoNotify: '',
   conditionField: '',
   conditionValues: [],
   active: true,
@@ -93,6 +95,10 @@ export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service, proc
   const [formError, setFormError] = React.useState('');
   const [deleting, setDeleting] = React.useState<ITaskTemplate | null>(null);
   const [notice, setNotice] = React.useState('');
+  // Copying from the other process is bulk and slow to undo, so it takes a confirmation and a tick box.
+  const [copyPlan, setCopyPlan] = React.useState<{ from: ProcessType; count: number } | null>(null);
+  const [copyAck, setCopyAck] = React.useState(false);
+  const [copying, setCopying] = React.useState(false);
 
   const load = React.useCallback(async (): Promise<void> => {
     try {
@@ -108,7 +114,7 @@ export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service, proc
   React.useEffect(() => { setTemplates(null); setEditing(null); void load(); }, [load]);
 
   if (!templates) {
-    return error ? <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar> : <Spinner label="Loading task templates…" />;
+    return error ? <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar> : <Spinner label="Loading default tasks…" />;
   }
 
   const ruleFields = fields.filter((f) => f.type === 'Choice' || f.type === 'MultiChoice' || f.type === 'YesNo');
@@ -128,6 +134,9 @@ export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service, proc
     if (!editing) return;
     if (!editing.title.trim()) { setFormError('Give the task a title.'); return; }
     if (!editing.assignedTo && !editing.assignToManager) { setFormError('Choose who the task is assigned to.'); return; }
+    const bad = invalidEmails(editing.alsoNotify);
+    if (bad.length > 0) { setFormError(`These don't look like email addresses: ${bad.join(', ')}`); return; }
+    if (parseEmails(editing.alsoNotify).join('; ').length > 255) { setFormError('Also notify is too long.  Use fewer addresses or a group address.'); return; }
     setSaving(true);
     setFormError('');
     try {
@@ -169,23 +178,27 @@ export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service, proc
   return (
     <div className={styles.root}>
       <Text className={styles.intro}>
-        Each template becomes one task when a {info.person} is submitted.  Add a rule to create a task only for some of them, such as when Department is IT.
-        Changing a template does not change tasks that were already created.
+        Each default task becomes one task when a {info.person} is submitted.  Add a rule to create a task only for some of them, such as when Department is IT.
+        Changing a default task does not change tasks that were already created.
       </Text>
       {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
       {notice && <MessageBar intent="success"><MessageBarBody>{notice}</MessageBarBody></MessageBar>}
       <div style={{ display: 'flex', columnGap: tokens.spacingHorizontalM }}>
-        <Button appearance="primary" icon={<Add20Regular />} onClick={startAdd}>Add task template</Button>
-        <Button onClick={() => {
-          const from: ProcessType = process === 'Onboarding' ? 'Offboarding' : 'Onboarding';
-          service.copyTemplates(from, process).then(
-            (n) => { setNotice(`Copied ${n} ${n === 1 ? 'template' : 'templates'} from ${from.toLowerCase()}.  Check the assignees and rules.`); void load(); },
-            (e: Error) => setError(e.message)
-          );
-        }}>Copy from {process === 'Onboarding' ? 'offboarding' : 'onboarding'}</Button>
+        <Button appearance="primary" icon={<Add20Regular />} onClick={startAdd}>Add default task</Button>
+        <Button
+          appearance="subtle"
+          style={{ marginLeft: 'auto' }}
+          onClick={() => {
+            const from: ProcessType = process === 'Onboarding' ? 'Offboarding' : 'Onboarding';
+            service.getTemplates(true, from).then(
+              (t) => { setCopyAck(false); setCopyPlan({ from, count: t.length }); },
+              (e: Error) => setError(e.message)
+            );
+          }}
+        >Copy from {process === 'Onboarding' ? 'offboarding' : 'onboarding'}…</Button>
       </div>
 
-      {templates.length === 0 && <Text className={styles.muted}>No {info.word} templates yet.  Add one to start creating tasks.</Text>}
+      {templates.length === 0 && <Text className={styles.muted}>No {info.word} default tasks yet.  Add one to start creating tasks.</Text>}
       {templates.map((t, i) => (
         <div key={t.id} className={styles.row}>
           <div className={styles.rowMain}>
@@ -194,6 +207,7 @@ export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service, proc
             <Text block size={200} className={styles.muted}>
               {t.assignToManager ? (t.assignedTo ? `${who} manager (otherwise ${t.assignedTo.title})` : `${who} manager`) : t.assignedTo ? t.assignedTo.title : 'No assignee'}
               {' · '}{describeDue(t.dueOffsetDays, process)}{' · '}{describeRule(t, fields, process)}
+              {parseEmails(t.alsoNotify).length > 0 && ` · Also notifies ${parseEmails(t.alsoNotify).join(', ')}`}
             </Text>
           </div>
           <div className={styles.rowActions}>
@@ -209,7 +223,7 @@ export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service, proc
         <DialogSurface>
           {editing && (
             <DialogBody>
-              <DialogTitle>{editing.id ? 'Edit task template' : 'New task template'}</DialogTitle>
+              <DialogTitle>{editing.id ? 'Edit default task' : 'New default task'}</DialogTitle>
               <DialogContent className={styles.form}>
                 {formError && <MessageBar intent="error"><MessageBarBody>{formError}</MessageBarBody></MessageBar>}
                 <Field label="Task title" required>
@@ -219,10 +233,16 @@ export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service, proc
                   <PeoplePicker service={service} value={editing.assignedTo} onChange={(p) => setEditing({ ...editing, assignedTo: p })} />
                 </Field>
                 <Switch
-                  label={`Give the task to the ${whoLower} manager instead`}
+                  label={`Assign to the manager named on the request (the ${whoLower} manager)`}
                   checked={editing.assignToManager}
                   onChange={(_e, d) => setEditing({ ...editing, assignToManager: !!d.checked })}
                 />
+                <Field
+                  label="Also notify (optional)"
+                  hint="Email addresses that get a copy, such as a team mailbox (it-helpdesk@company.com).  Separate several with semicolons.  They get an FYI email; the assignee still owns the task."
+                >
+                  <Input value={editing.alsoNotify || ''} placeholder="it-helpdesk@company.com" onChange={(_e, d) => setEditing({ ...editing, alsoNotify: d.value })} />
+                </Field>
                 <div className={styles.twoCol}>
                   <Field label={`Due (days from ${info.dateLabel.toLowerCase()})`} hint={`Use a negative number for before the ${info.dateLabel.toLowerCase()}.`}>
                     <Input type="number" value={String(editing.dueOffsetDays)} onChange={(_e, d) => setEditing({ ...editing, dueOffsetDays: d.value === '' || d.value === '-' ? 0 : Math.round(Number(d.value)) })} />
@@ -269,11 +289,42 @@ export const TemplatesEditor: React.FC<ITemplatesEditorProps> = ({ service, proc
         </DialogSurface>
       </Dialog>
 
+      <Dialog open={!!copyPlan} onOpenChange={(_e, d) => { if (!d.open && !copying) setCopyPlan(null); }}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>Copy {copyPlan?.count} {copyPlan?.from.toLowerCase()} {copyPlan?.count === 1 ? 'default task' : 'default tasks'} here?</DialogTitle>
+            <DialogContent className={styles.form}>
+              <Text>
+                This adds {copyPlan?.count === 1 ? 'a copy' : 'copies'} to the {process.toLowerCase()} default tasks, after the ones you already have.  Nothing is replaced, and running it twice creates duplicates.
+                There is no undo: each copy has to be deleted one at a time.
+              </Text>
+              <Checkbox checked={copyAck} onChange={(_e, d) => setCopyAck(!!d.checked)} label="I understand this adds default tasks I may have to delete by hand" />
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="primary" autoFocus disabled={copying} onClick={() => setCopyPlan(null)}>Cancel</Button>
+              <Button
+                appearance="secondary"
+                disabled={!copyAck || copying || !copyPlan || copyPlan.count === 0}
+                onClick={() => {
+                  if (!copyPlan) return;
+                  const from = copyPlan.from;
+                  setCopying(true);
+                  service.copyTemplates(from, process).then(
+                    (n) => { setNotice(`Copied ${n} ${n === 1 ? 'default task' : 'default tasks'} from ${from.toLowerCase()}.  Check the assignees and rules.`); void load(); },
+                    (e: Error) => setError(e.message)
+                  ).then(() => { setCopying(false); setCopyPlan(null); });
+                }}
+              >{copying ? 'Copying…' : 'Copy default tasks'}</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+
       <Dialog open={!!deleting} onOpenChange={(_e, d) => { if (!d.open) setDeleting(null); }}>
         <DialogSurface>
           <DialogBody>
             <DialogTitle>Delete "{deleting?.title}"?</DialogTitle>
-            <DialogContent>Tasks already created from this template are kept.  To stop using a template without deleting it, mark it inactive instead.</DialogContent>
+            <DialogContent>Tasks already created from this default task are kept.  To stop using one without deleting it, mark it inactive instead.</DialogContent>
             <DialogActions>
               <Button appearance="secondary" onClick={() => setDeleting(null)}>Cancel</Button>
               <Button appearance="primary" onClick={() => deleting && void remove(deleting)}>Delete</Button>
